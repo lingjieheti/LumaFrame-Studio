@@ -68,6 +68,10 @@ class HDRShotBoundaries(unittest.TestCase):
             self.assertEqual(events[-1], (len(sequence), len(sequence), "scenes"))
             self.assertEqual([(s["start"], s["length"]) for s in measured],
                              [(0, 4), (4, 4), (8, 24), (32, 2)])
+            for shot in (measured[0], measured[1], measured[3]):
+                with self.subTest(uniform_shot=shot["start"]):
+                    self.assertEqual(shot["min_pq"], shot["max_pq"])
+                    self.assertEqual(shot["avg_pq"], shot["min_pq"])
             planned, encoded, actual = (root / name for name in ("planned.rpu", "out.hevc", "actual.rpu"))
             dovi.generate_rpu_from_measurements(measured, planned, root, run)
             dovi.inject_rpu(source, planned, encoded, run)

@@ -4,6 +4,12 @@
 //!HEIGHT OUTPUT.h
 //!DESC Reduce native PQ MaxRGB to per-tile maximum, minimum and mean
 
+float sample_max_rgb(vec2 cell)
+{
+    vec3 rgb = HOOKED_tex((cell + 0.5) * HOOKED_pt).rgb;
+    return clamp(max(rgb.r, max(rgb.g, rgb.b)), 0.0, 1.0);
+}
+
 vec4 hook()
 {
     // Do the nonlinear max over RGB before any spatial averaging. Each tile
@@ -13,17 +19,24 @@ vec4 hook()
     ivec2 tile = ivec2(floor(HOOKED_pos * target_size));
     vec2 lo = vec2(tile) * extent;
     vec2 hi = min(vec2(tile + 1) * extent, HOOKED_size);
-    float minimum = 1.0, maximum = 0.0, sum = 0.0;
-    for (int y = int(floor(lo.y)); y < int(ceil(hi.y)); y++) {
-        for (int x = int(floor(lo.x)); x < int(ceil(hi.x)); x++) {
+    // Accumulate differences from a real pixel: a flat tile then has exactly
+    // zero offset, even when partial pixel weights are not exactly representable.
+    ivec2 first = ivec2(floor(lo));
+    float reference = sample_max_rgb(vec2(first));
+    float minimum = reference, maximum = reference, weighted_offset = 0.0;
+    for (int y = first.y; y < int(ceil(hi.y)); y++) {
+        // The reference pixel already contributed its extrema and zero offset.
+        int start_x = first.x + int(y == first.y);
+        for (int x = start_x; x < int(ceil(hi.x)); x++) {
             vec2 cell = vec2(x, y);
             vec2 overlap = min(hi, cell + 1.0) - max(lo, cell);
-            vec3 rgb = HOOKED_tex((cell + 0.5) * HOOKED_pt).rgb;
-            float value = clamp(max(rgb.r, max(rgb.g, rgb.b)), 0.0, 1.0);
+            float value = sample_max_rgb(cell);
             minimum = min(minimum, value);
             maximum = max(maximum, value);
-            sum += value * overlap.x * overlap.y;
+            weighted_offset += (value - reference) * overlap.x * overlap.y;
         }
     }
-    return vec4(maximum, minimum, sum / (extent.x * extent.y), 1.0);
+    vec2 size = hi - lo;
+    float mean = clamp(reference + weighted_offset / (size.x * size.y), minimum, maximum);
+    return vec4(maximum, minimum, mean, 1.0);
 }

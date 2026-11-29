@@ -27,6 +27,18 @@ class SourceSignals(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("LUMAFRAME_TEST_VULKAN") == "1", "requires NVIDIA Vulkan and bundled FFmpeg")
 class PQColorPatches(unittest.TestCase):
+    def measure_neutral_frame(self, clip, width, height, luma):
+        neutral = struct.pack("<H", 512) * (width * height // 2)
+        tags = ["-color_primaries", "bt2020", "-colorspace", "bt2020nc",
+                "-color_trc", "smpte2084", "-color_range", "tv"]
+        subprocess.run([engine._tool("ffmpeg"), "-v", "error", "-f", "rawvideo",
+                        "-pixel_format", "yuv420p10le", "-video_size", f"{width}x{height}",
+                        *tags, "-i", "pipe:0", *tags, "-c:v", "libx265",
+                        "-x265-params", "lossless=1:log-level=error", clip],
+                       input=luma + neutral, check=True)
+        shot, = hdr.measure_output(clip, clip.parent, engine._Runner(None))
+        return shot
+
     def test_reference_white_and_highlight_expansion_preserve_neutral_chroma(self):
         width, height = 192, 64
         codes = (64, 502, 852, 940)
@@ -58,22 +70,33 @@ class PQColorPatches(unittest.TestCase):
         for width, height in ((970, 546), (3840, 960)):
             with self.subTest(size=(width, height)), tempfile.TemporaryDirectory() as folder:
                 pixels = width * height
-                neutral = struct.pack("<H", 512) * (pixels // 2)
                 luma = bytearray(struct.pack("<H", 105) * pixels)
                 struct.pack_into("<H", luma, 0, 64)
                 struct.pack_into("<H", luma, len(luma) - 2, 723)
-                clip = Path(folder) / "edge.hevc"
-                tags = ["-color_primaries", "bt2020", "-colorspace", "bt2020nc",
-                        "-color_trc", "smpte2084", "-color_range", "tv"]
-                subprocess.run([engine._tool("ffmpeg"), "-v", "error", "-f", "rawvideo",
-                                "-pixel_format", "yuv420p10le", "-video_size", f"{width}x{height}",
-                                *tags, "-i", "pipe:0", *tags, "-c:v", "libx265",
-                                "-x265-params", "lossless=1:log-level=error", clip],
-                               input=luma + neutral, check=True)
-                shot, = hdr.measure_output(clip, folder, engine._Runner(None))
+                shot = self.measure_neutral_frame(Path(folder) / "edge.hevc", width, height, luma)
                 self.assertEqual((shot["start"], shot["length"]), (0, 1))
                 for key, code in (("min_pq", 64), ("max_pq", 723), ("avg_pq", 105)):
                     self.assertAlmostEqual(shot[key], round((code - 64) * 4095 / 876), delta=4)
+
+    def test_weighted_mean_on_mixed_tiles_near_8k_width(self):
+        # Illuminate only source pixels split by a fractional tile boundary.
+        # Counting these pixels in full for both tiles would inflate the mean.
+        def split_pixels(size):
+            tiles = (size + 7) // 8
+            return {cut * size // tiles for cut in range(1, tiles) if cut * size % tiles}
+
+        width, height = 7678, 82
+        dark, bright = 190, 810
+        columns, rows = split_pixels(width), split_pixels(height)
+        mixed_row = struct.pack(f"<{width}H", *(bright if x in columns else dark for x in range(width)))
+        bright_row = struct.pack("<H", bright) * width
+        luma = b"".join(bright_row if y in rows else mixed_row for y in range(height))
+        fraction = (width * len(rows) + len(columns) * (height - len(rows))) / (width * height)
+        mean = dark + fraction * (bright - dark)
+        with tempfile.TemporaryDirectory() as folder:
+            shot = self.measure_neutral_frame(Path(folder) / "mix.hevc", width, height, luma)
+        for key, code in (("min_pq", dark), ("avg_pq", mean), ("max_pq", bright)):
+            self.assertAlmostEqual(shot[key], round((code - 64) * 4095 / 876), delta=2)
 
     def test_saturated_colors_and_neutral_have_the_same_pq_peak(self):
         # Exact PQ peak 0.75 for each patch before limited-range YCbCr rounding.
