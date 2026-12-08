@@ -13,6 +13,12 @@ try {
     foreach ($item in @("bin/ffmpeg.exe","bin/ffprobe.exe","bin/dovi_tool.exe","bin/mkvtoolnix/mkvmerge.exe","bin/nvenc/NVEncC64.exe")) {
         if (-not (Test-Path -LiteralPath $item)) { throw "Missing $item. Run python tools/fetch_tools.py first." }
     }
+    & $Python -B tools/build_light.py --ensure
+    if ($LASTEXITCODE) { throw "Light helper build/verification failed. Run python tools/build_light.py." }
+    $gpl = Get-FileHash -LiteralPath (Join-Path $sourceRoot "licenses/FFmpeg.txt") -Algorithm SHA256
+    if ($gpl.Hash -ne "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903") {
+        throw "Missing or altered GPLv3 license for the light helper."
+    }
     $felDir = Join-Path $sourceRoot "bin/fel"
     $felManifest = Get-Content -LiteralPath (Join-Path $felDir "runtime-sha256.json") -Raw | ConvertFrom-Json
     foreach ($name in @("python.exe","python312.dll","python312.zip","vapoursynth.dll","vapoursynth.pyd","ffms2.dll","felbaker.dll")) {
@@ -37,7 +43,22 @@ try {
     foreach ($name in @("README.md","THIRD_PARTY.md","LICENSE")) {
         if (Test-Path -LiteralPath $name) { Copy-Item -LiteralPath $name -Destination $stage -Force }
     }
+    # Ship the independent GPL helper's complete source alongside its license.
+    $lightSource = Join-Path $stage "licenses/light-source"
+    New-Item -ItemType Directory -Path $lightSource -Force | Out-Null
+    foreach ($name in @("light_native.c","build_light.py")) {
+        Copy-Item -LiteralPath (Join-Path $sourceRoot "tools/$name") -Destination $lightSource -Force
+    }
+    & $Python -B tools/build_light.py --verify --dest $stage
+    if ($LASTEXITCODE) { throw "The staged light helper did not pass verification." }
     if ($InnoCompiler) {
+        # Inno obtains this exact shared build from upstream. Do not remove a
+        # similarly named library from NVEnc, FEL, or the source checkout.
+        $lightRuntime = Join-Path $Output "light-runtime"
+        New-Item -ItemType Directory -Path $lightRuntime -Force | Out-Null
+        foreach ($name in @("avcodec-62.dll","avfilter-11.dll","avformat-62.dll","avutil-60.dll","swresample-6.dll","swscale-9.dll")) {
+            Move-Item -LiteralPath (Join-Path $stage "bin/light/$name") -Destination (Join-Path $lightRuntime $name) -Force
+        }
         & $InnoCompiler ("/DStageDir="+$stage) ("/O"+$Output) (Join-Path $PSScriptRoot "installer.iss")
         if ($LASTEXITCODE) { throw "Inno Setup failed ($LASTEXITCODE)" }
     }

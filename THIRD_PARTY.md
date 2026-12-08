@@ -9,6 +9,7 @@
 | 组件 | 项目使用的文件与许可 | 版本、源码与版权说明 |
 |---|---|---|
 | FFmpeg / FFprobe 8.1 | Gyan Windows x64 full 静态构建，GPLv3。Windows 安装程序从 Gyan 获取独立的 ffmpeg.exe 与 ffprobe.exe，许可在 `licenses/FFmpeg.txt` | [8.1 原始二进制](https://github.com/GyanD/codexffmpeg/releases/tag/8.1) · [Gyan 指定的 FFmpeg 源码 9047fa1b08](https://github.com/FFmpeg/FFmpeg/tree/9047fa1b08) · [构建类型与第三方库清单](https://www.gyan.dev/ffmpeg/builds/#libraries) |
+| 独立测光程序及 FFmpeg 8.1 共享库 | `light_native.exe` 和 Gyan full shared 运行库均采用 GPLv3。安装程序单独获取和校验六个共享库。缺少运行库或 CPU 不兼容时，使用原有 FFmpeg 测光流程 | [源码、许可证及重建说明](licenses/light-native.md) · [共享库上游发行包](https://github.com/GyanD/codexffmpeg/releases/download/8.1/ffmpeg-8.1-full_build-shared.7z) |
 | dovi_tool / dolby_vision 2.3.4 | RPU 解析、编辑、生成和回读。两者均为 MIT，版权属 quietvoid，见 `licenses/dovi_tool-LICENSE.txt` 和 `licenses/libdovi-LICENSE.txt` | [发行包](https://github.com/quietvoid/dovi_tool/releases/tag/2.3.4) · [含 Rust 依赖锁文件的源码](https://github.com/quietvoid/dovi_tool/tree/2.3.4) |
 | MKVToolNix 104.0 | 使用 mkvmerge.exe 封装 Matroska。上游附 GNU GPLv2 及组件声明，位于 `bin/mkvtoolnix/doc` | [版本对应源码](https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz) · [Windows 发行目录](https://mkvtoolnix.download/windows/releases/104.0/) |
 | NVEncC 9.41 x64 | NVEncC64.exe，rigaya 的 NVEnc 代码为 MIT，其他组件依各自条款。完整上游声明见 `licenses/NVEnc-license.txt`，原文采用日文 Windows 编码 | [上游 9.41 源码](https://github.com/rigaya/NVEnc/tree/9.41) · [发布包](https://github.com/rigaya/NVEnc/releases/tag/9.41) · [构建说明](https://github.com/rigaya/NVEnc/blob/9.41/Build.en.md) |
@@ -21,6 +22,7 @@
 | 文件 | SHA-256 |
 |---|---|
 | ffmpeg-8.1-full_build.7z | `4dcbe10fa72bffa3e976d09cf3335f53a2716a8041af7a047609898fe6019069` |
+| ffmpeg-8.1-full_build-shared.7z（可选测光运行库） | `e57f02cea8b22b7ff81fb0b2ec9f6d7edb6144e84e3c0026cea0fe6dfb28e03d` |
 | ffmpeg.exe | `d1e2a156261ecc675081943197a85f08f2868784a0af499171ede89353edad31` |
 | ffprobe.exe | `70872c3ffbc43d0b2c570f9837f54d6e9a832f4ca25463e9735b6a3ec0621478` |
 

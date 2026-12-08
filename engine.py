@@ -1429,8 +1429,9 @@ def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_
             primary(0, frame_total)
             def light_progress(current, total, key):
                 (refine if key == "light_refine" else primary)(current, total)
+            light_audit = {}
             measured_levels = measure_content_light(encoded, canvas, offsets, frame_total, scratch, run,
-                                                    progress=light_progress)
+                                                    progress=light_progress, audit=light_audit)
             signalled = scratch / "measured-light.hevc"
             write_start = refine_end if refine.last >= 0 else primary_end
             scene_start = write_start + 2 if target == "newdv" else mux_start
@@ -1662,6 +1663,7 @@ def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_
         if copy_video and picture_signature:
             result["video_sha256"] = picture_signature[1]
         if measured_levels is not None:
+            result["light_measurement"] = light_audit
             result["measured_content_light"] = dict(max_cll_nits=peak, max_fall_nits=frame_average)
         if info["source_type"] == "sdr":
             result["sdr_mapping"] = sdr_mapping

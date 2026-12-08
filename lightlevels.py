@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 import dovi
+import light_native
 from neural import filter_path
 
 
@@ -48,7 +49,7 @@ def _write_pq_table(path):
             table.write(f"{sample} {sample} {sample}\n")
 
 
-def measure_content_light(encoded, canvas, offsets, expected_frames, workdir, run, *, progress=None):
+def measure_content_light(encoded, canvas, offsets, expected_frames, workdir, run, *, progress=None, audit=None):
     """Measure MaxCLL and MaxFALL from all active pixels, in whole nits (rounded up)."""
     from engine import _tool
     from profile7 import run_ffmpeg_pipe
@@ -72,6 +73,22 @@ def measure_content_light(encoded, canvas, offsets, expected_frames, workdir, ru
         raise ValueError("未知的 HEVC 色度采样位置。")
     active_w, active_h = width - left - right, height - top - bottom
     pixels = active_w * active_h
+    if audit is not None:
+        audit.update(backend="reference", frames=expected_frames)
+    rows = light_native.scan(encoded, canvas, (left, top, active_w, active_h), chroma[location],
+                             expected_frames, run, progress)
+    selected = None
+    if rows is not None:
+        peak = max(row[0] for row in rows)
+        mean = max(row[1] for row in rows)
+        # The native reducer uses the same 65536-point ST 2084 table and
+        # full-resolution zimg reconstruction. Widen the original boundary
+        # window for differences in interpolation and summation order.
+        if not any(0 < x < 10000 and abs(x - round(x)) <= 0.025 for x in (peak, mean)):
+            if audit is not None:
+                audit.update(backend="native")
+            return math.ceil(peak), max(int(peak > 0), math.ceil(mean))
+        selected = light_native.candidates(rows, peak, mean)
     to_rgb = (
         f"zscale=filter=spline36:chromalin={chroma[location]}:min=2020_ncl:rin=limited:m=gbr:r=full:"
         "tin=smpte2084:t=smpte2084:agamma=0,format=gbrpf32le,"
@@ -93,36 +110,69 @@ def measure_content_light(encoded, canvas, offsets, expected_frames, workdir, ru
                    f"ametadata=print:file={filter_path(stats)}")
         measure = [*ff, "-f", "f32le", "-ar", "48000", "-ac", "1", "-i", "pipe:0",
                    "-filter_threads", "1", "-af", filters, "-f", "null", "-"]
-        def analyze(graph, phase):
-            # Splitting a chroma reconstruction into independently processed
-            # slices can change peaks near slice boundaries. Decode in parallel,
-            # but run this spatial filter on the uninterrupted source raster.
+        def analyze(graph, phase, indices=None):
+            # Select by presentation index after decoding, before the first
+            # spatial filter. Never split a raster or change chroma siting.
+            count = expected_frames
+            if indices is not None:
+                count = len(indices)
+                graph = "select='" + "+".join(f"eq(n,{i})" for i in indices) + "'," + graph
             decode = [*ff, "-noauto_conversion_filters", "-filter_complex_threads", "1", "-i", str(encoded),
                       "-filter_complex", graph + "[maxrgb]", "-map", "[maxrgb]", "-fps_mode", "passthrough",
                       "-threads", "1", "-f", "rawvideo", "pipe:1"]
+
             def report(frames):
-                # The consumer still has to validate all per-frame pixel counts.
-                if frames < expected_frames:
-                    progress(frames, expected_frames, phase)
+                if indices is None:
+                    progress(frames, count, phase)
+                else:
+                    offset = count if phase == "light_refine" else 0
+                    progress(offset + frames, 2 * count, "light_refine")
+
+            def update(frames):
+                if frames < count:
+                    report(frames)
 
             if progress is not None:
-                progress(0, expected_frames, phase)
-            run_ffmpeg_pipe(decode, measure, run, tmp, on_frame=report if progress is not None else None,
+                report(0)
+            run_ffmpeg_pipe(decode, measure, run, tmp, on_frame=update if progress is not None else None,
                             failure="HDR10 内容亮度测量失败。")
-            result = _levels_from_stats(stats, expected_frames, pixels, getattr(run, "cancel", None))
+            result = _levels_from_stats(stats, count, pixels, getattr(run, "cancel", None))
             if progress is not None:
-                progress(expected_frames, expected_frames, phase)
+                report(count)
             return result
 
-        levels = analyze(to_rgb + f"lut1d=file={filter_path(table)}:interp=linear,format=gbrpf32le," + max_rgb, "light")
-        # Resolve an integer signalling boundary using zimg's non-approximated
-        # EOTF. LUT interpolation and float arithmetic cannot cross a boundary
-        # outside this margin. Black and PQ reference peak are exact endpoints.
-        if any(0 < n < 10000 and abs(n - round(n)) < 0.02 for n in levels):
-            levels = analyze(to_rgb + max_rgb + ",setparams=colorspace=bt2020nc:color_trc=smpte2084:range=full,"
-                "zscale=min=2020_ncl:m=2020_ncl:rin=full:r=full:tin=smpte2084:t=linear:"
-                "npl=10000:agamma=0,format=grayf32le", "light_refine")
+        lut = to_rgb + f"lut1d=file={filter_path(table)}:interp=linear,format=gbrpf32le," + max_rgb
+        exact = (to_rgb + max_rgb + ",setparams=colorspace=bt2020nc:color_trc=smpte2084:range=full,"
+                 "zscale=min=2020_ncl:m=2020_ncl:rin=full:r=full:tin=smpte2084:t=linear:"
+                 "npl=10000:agamma=0,format=grayf32le")
+
+        def reference(indices=None):
+            levels = analyze(lut, "light", indices)
+            if indices is not None and not light_native.agrees(levels, peak, mean):
+                return None
+            if any(0 < n < 10000 and abs(n - round(n)) < 0.02 for n in levels):
+                levels = analyze(exact, "light_refine", indices)
+                if indices is not None and not light_native.agrees(levels, peak, mean):
+                    return None
+            return levels
+
+        levels = None
+        if selected:
+            try:
+                levels = reference(selected)
+            except InterruptedError:
+                raise
+            except (ValueError, RuntimeError, OSError):
+                # A selective filter may be unsupported. Retry the unmodified
+                # full reference path and propagate any persistent failure.
+                pass
+            if levels is not None:
+                if audit is not None:
+                    audit.update(backend="native+reference", reference_frames=len(selected))
+                if progress:
+                    progress(2 * len(selected), 2 * len(selected), "light_refine")
+        if levels is None:
+            levels = reference()
         peak, mean = levels
-        # Text statistics have six fractional decimal places. A single very
-        # dim pixel on a black UHD frame still makes its true mean positive.
+        # A single very dim pixel can have a positive mean rounded to zero.
         return math.ceil(peak), max(int(peak > 0), math.ceil(mean))
