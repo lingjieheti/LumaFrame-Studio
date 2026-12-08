@@ -88,7 +88,7 @@ class _Runner:
             and not Path(args[0]).is_absolute()
         ):
             args[0] = _tool(Path(args[0]).stem)
-        worker = "--rtx-worker" in args
+        worker = "--rtx-worker" in args or "--sdr-scale-worker" in args
         env = None
         if worker and self.worker_cancel:
             env = dict(os.environ, CINEMA_RTX_CANCEL=str(self.worker_cancel))
@@ -352,7 +352,10 @@ def _describe(path, data):
                 raise ValueError("低分辨率片源缺少完整 BT.709 标记，无法确认色彩空间。")
             if missing:
                 info["assumptions"].append("HD 片源缺少部分色彩标记，按 SDR BT.709 解释。")
-            info.update(source_type="sdr", profile="SDR BT.709")
+            from sdr_scale import compatible
+
+            info.update(source_type="sdr", profile="SDR BT.709",
+                        can_sdr_live=compatible(v) and (info["target_width"], info["target_height"]) == (3840, 2160))
         info["supported"] = True
         info["reason"] = " ".join(info["assumptions"])
     except ValueError as exc:
@@ -1024,7 +1027,7 @@ def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_
         raise ValueError("未知的 RTX 速度模式。")
     if speed == "fast" and (mode not in {"rtx", "rtx_compressed"} or target == "keep7"):
         raise ValueError("并行加速仅用于 RTX 超分导出。")
-    if mode not in {"quality", "reference", "neural", "rtx", "rtx_compressed", "copy"} or target not in {
+    if mode not in {"quality", "reference", "neural", "rtx", "rtx_compressed", "sdr_live", "copy"} or target not in {
         "preserve",
         "keep7",
         "hdr10",
@@ -1044,6 +1047,15 @@ def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_
     area_options = {"active_area": offsets, "canvas": canvas} if active_area is not None else {}
     is_hdr10 = info["source_type"] == "hdr10"
     same_size = (info["width"], info["height"]) == canvas
+    live = mode == "sdr_live"
+    if live:
+        import sdr_scale
+
+        if (info["source_type"] != "sdr" or canvas != (3840, 2160)
+                or target not in {"hdr10", "newdv"} or sdr_mapping != "expand"
+                or not info.get("can_sdr_live")):
+            raise ValueError("压缩真人模式需要 1920×1080 H.264 8 位 BT.709 SDR 片源和固定高光扩展。")
+        mode = "rtx"
     if mode == "rtx_compressed":
         compatible = (info["dv_profile"] == 8 and target == "preserve") or (is_hdr10 and target in {"hdr10", "newdv"})
         if not compatible or same_size:
@@ -1383,11 +1395,19 @@ def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_
                 "G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(10000000,1)",
                 None,
             )
+        if live:
+            qp = sdr_scale.select(source, video, _tool("ffmpeg"), run, info["duration"])
+            use_spline = sdr_scale.use_vulkan(qp)
         has_rpu = target == "preserve" and mode in {"quality", "rtx"}
         if copy_video:
             progress(prep_end, "已保留原始单层视频与逐帧动态元数据")
         elif native:
             progress(prep_end, "已保留原始双层视频")
+        elif live and use_spline:
+            encode = _Stage(progress, "encode", "NVIDIA 高位深缩放与 HEVC 编码", "frames", encode_start, encode_end)
+            encode(0, frame_total)
+            cmd = sdr_scale.command(source, encoded, video["index"], _vbv_limit(info), master)
+            run(cmd, _ffmpeg_frames(lambda n: encode(n, frame_total)), collect=False)
         elif not streamed and (has_rpu or mode == "rtx"):
             from ai import rtx_status
 
@@ -1648,7 +1668,10 @@ def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_
             audio_count=info["audio_count"],
             subtitle_count=info["subtitle_count"],
         )
-        if mode == "rtx":
+        if live:
+            result.update(mode="sdr_live", picture_scaler="vulkan_spline36" if use_spline else "rtx",
+                          sample_median_qp=qp)
+        elif mode == "rtx":
             result["speed"] = speed
         if info["dv_profile"] == 7:
             result.update(

@@ -4,9 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-if __name__ == "__main__" and sys.argv[1:2] == ["--rtx-worker"]:
-    from ai import rtx_worker
-
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("--rtx-worker", "--sdr-scale-worker"):
     for channel, fd in (("stdout", 1), ("stderr", 2)):
         if getattr(sys, channel) is None:
             try:
@@ -17,6 +15,12 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--rtx-worker"]:
                 )
             except OSError:
                 setattr(sys, channel, open(os.devnull, "w"))
+    if sys.argv[1] == "--sdr-scale-worker":
+        from sdr_scale import worker
+
+        raise SystemExit(worker(sys.argv[2]))
+    from ai import rtx_worker
+
     raise SystemExit(rtx_worker(sys.argv[2:]))
 
 import json
@@ -67,7 +71,7 @@ from localization import LANGUAGES, Translator, resolve_language
 
 from encode_policy import nvidia_gpu_name, output_targets, recommended_mode
 
-VERSION = "1.8.3"
+VERSION = "1.8.4"
 REPO = "https://github.com/lingjieheti/LumaFrame-Studio"
 SPONSOR = "https://github.com/lingjieheti/suzerain-save-studio/blob/main/SPONSOR.md"
 TARGETS = {
@@ -80,9 +84,26 @@ MODES = {
     "copy": "无损封装 · 原始单层码流",
     "rtx": "NVIDIA RTX AI · 高码率 Ultra",
     "rtx_compressed": "NVIDIA RTX · 压缩片源修复",
+    "sdr_live": "压缩真人 SDR",
     "neural": "FSRCNNX · 神经网络",
     "reference": "Spline36 · 保真缩放",
     "quality": "NVIDIA NIS · 快速缩放",
+}
+SDR_LIVE_TEXT = {
+    "zh-CN": (
+        MODES["sdr_live"], "自动缩放 · 固定高光扩展",
+        "仅用于 H.264 1080p 真人片，动画请保持关闭。固定扩展高光，自动选择缩放算法，低压缩片源保留 RTX 超分。",
+    ),
+    "en": (
+        "Live-action SDR", "Auto scaling · Fixed highlight expansion",
+        "For compressed 1080p H.264 live action only. Leave off for animation. Highlight expansion is fixed. "
+        "Auto scaling keeps RTX for lightly compressed video.",
+    ),
+    "ja": (
+        "圧縮された実写 SDR", "自動拡大 · ハイライト拡張固定",
+        "H.264 1080p の実写専用です。アニメではオフにしてください。ハイライト拡張を固定し、"
+        "拡大方式を自動で選びます。圧縮の弱い映像には RTX 超解像を使います。",
+    ),
 }
 ROOT = Path(__file__).resolve().parent
 HIDE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -387,6 +408,15 @@ class Studio(QMainWindow):
         self.field_columns = None
         self.arrange_fields()
         cg.addLayout(self.setting_fields)
+        self.live_row = QWidget()
+        live = layout(QVBoxLayout, self.live_row, 0, 2)
+        self.sdr_live = SwitchBox("")
+        self.live_note = label("", "muted")
+        self.live_note.setWordWrap(True)
+        live.addWidget(self.sdr_live)
+        live.addWidget(self.live_note)
+        self.sdr_live.toggled.connect(self.update_plan)
+        cg.addWidget(self.live_row)
         out = layout(QVBoxLayout, None, 0, 6)
         pb = layout(QHBoxLayout, None, 0, 8)
         self.path = QLineEdit()
@@ -632,6 +662,11 @@ class Studio(QMainWindow):
             setter(self.words.text(source))
         self.status.setToolTip(self.status.text())
         self.gpu_label.setToolTip(self.gpu_label.text())
+        title, _, note = SDR_LIVE_TEXT[self.words.code]
+        self.sdr_live.setText(title)
+        self.sdr_live.setFixedWidth(self.sdr_live.fontMetrics().horizontalAdvance(title) + 64)
+        self.sdr_live.setAccessibleDescription(note)
+        self.live_note.setText(note)
         for combo in (self.languages, self.targets):
             for i in range(combo.count()):
                 source = combo.itemData(i, Qt.UserRole + 1)
@@ -812,7 +847,7 @@ class Studio(QMainWindow):
             QWidget.update(w)
 
     def set_controls(self, enabled):
-        for w in (self.renderbtn, self.previewbtn, self.browse, self.targets):
+        for w in (self.renderbtn, self.previewbtn, self.browse, self.targets, self.sdr_live):
             w.setEnabled(enabled)
 
     def choose(self):
@@ -892,6 +927,8 @@ class Studio(QMainWindow):
     def got_info(self, seq, info, err):
         if seq != self.seq:
             return
+        # The user identifies live action per film. Never carry the choice to a new source.
+        self.sdr_live.setChecked(False)
         self.info = info
         self.status.show()
         if err:
@@ -934,10 +971,19 @@ class Studio(QMainWindow):
         self.update_plan()
         self.suggest_dest()
 
+    def can_use_sdr_live(self):
+        return bool(
+            self.info and self.info.get("can_sdr_live") and self.device_name
+            and self.targets.currentData() in ("hdr10", "newdv")
+            and recommended_mode(self.info, self.targets.currentData(), gpu_name=self.device_name) == "rtx"
+        )
+
     def update_plan(self):
         target = self.targets.currentData()
         ready = bool(target and self.info and self.info.get("supported"))
         self.plan_field.setVisible(ready)
+        eligible = ready and self.can_use_sdr_live()
+        self.live_row.setVisible(eligible)
         self.hint.hide()
         if not ready:
             return
@@ -960,7 +1006,9 @@ class Studio(QMainWindow):
             if mode == "rtx":
                 name = tr("RTX 超分")
                 hint = "首次使用 RTX 超分时会自动获取 NVIDIA 运行库（约 416 MiB）。"
-            if self.info["source_type"] == "sdr":
+            if eligible and self.sdr_live.isChecked():
+                name = SDR_LIVE_TEXT[self.words.code][1]
+            elif self.info["source_type"] == "sdr":
                 name += " · " + tr("自动逐镜调色")
             if self.info.get("dv_profile") == 7:
                 hint = "导出前会读取增强层，生成 HDR10 兼容的单层 Profile 8.1。"
@@ -1005,7 +1053,8 @@ class Studio(QMainWindow):
         src = self.info["path"]
         target = self.targets.currentData()
         info, device_name = self.info, self.device_name
-        mapping = "auto" if info["source_type"] == "sdr" else "expand"
+        live = self.sdr_live.isChecked() and self.can_use_sdr_live()
+        mapping = "auto" if info["source_type"] == "sdr" and not live else "expand"
         self.busy = True
         self.cancel_event = threading.Event()
         self.started_at = time.monotonic()
@@ -1030,7 +1079,7 @@ class Studio(QMainWindow):
             try:
                 import engine
 
-                mode = recommended_mode(info, target, gpu_name=device_name)
+                mode = "sdr_live" if live else recommended_mode(info, target, gpu_name=device_name)
                 if sample:
                     from preview import render_sample
 
@@ -1113,6 +1162,10 @@ class Studio(QMainWindow):
             def summary():
                 parts = ["100%", self.words.text("已校验 {frames:,} 帧", frames=res["frame_count"]),
                          f"{res['width']} × {res['height']}"]
+                if res.get("mode") == "sdr_live":
+                    scaler = {"rtx": "RTX", "vulkan_spline36": "Vulkan Spline36"}.get(res.get("picture_scaler"))
+                    if scaler:
+                        parts.append(scaler)
                 if elapsed is not None:
                     parts.append(self.words.text("用时 {time}", time=elapsed))
                 parts.append(Path(res["path"]).name)
@@ -1250,17 +1303,22 @@ def export_command(argv):
                         help="Language of human-readable progress and errors; JSON keys stay the same")
     parser.add_argument("--progress-file", help="New JSON file for live progress, processing speed and estimated time remaining")
     parser.add_argument("--target", choices=tuple(TARGETS))
-    parser.add_argument("--mode", choices=tuple(MODES))
+    parser.add_argument("--mode", choices=tuple(MODES),
+                        help="sdr_live is for 1920x1080 8-bit H.264 yuv420p BT.709 live action only. "
+                             "Use --target hdr10 or newdv. It expands highlights and selects the 4K scaler automatically.")
     parser.add_argument("--speed", choices=("quality", "fast"), default="quality",
                         help="RTX pipeline: quality (standard buffers, default) or fast (parallel). Same model and encoding settings.")
-    parser.add_argument("--sdr-mapping", metavar="{auto,expand,reference}", default="auto",
+    parser.add_argument("--sdr-mapping", metavar="{auto,expand,reference}",
                         help="For SDR, automatically select grading per shot (default), extend highlights to "
-                             "1000 nits (expand), or use 203-nit SDR white (reference).")
+                             "1000 nits (expand), or use 203-nit SDR white (reference). "
+                             "sdr_live uses expand and accepts no other mapping.")
     parser.add_argument("--cinema-model", metavar="ZIP", help="Import a verified model pack for automatic per-shot grading.")
     parser.add_argument("--sample", action="store_true")
     parser.add_argument("--active-area", type=int, nargs=4, metavar=("LEFT", "RIGHT", "TOP", "BOTTOM"),
                         help="New HDR10 or Dolby Vision: fixed analysis insets in output pixels, keeping the full canvas")
     options = parser.parse_args(argv)
+    if options.sdr_mapping is None:
+        options.sdr_mapping = "expand" if options.mode == "sdr_live" else "auto"
     # Existing headless jobs can still request either legacy grading method.
     if options.sdr_mapping not in {"auto", "expand", "reference", "scene", "cinema"}:
         parser.error("--sdr-mapping must be auto, expand, or reference")
@@ -1276,6 +1334,12 @@ def export_command(argv):
     with report:
         live = None
         try:
+            if options.mode == "sdr_live" and options.sdr_mapping != "expand":
+                raise ValueError({
+                    "zh-CN": "--mode sdr_live 仅支持 --sdr-mapping expand。",
+                    "en": "--mode sdr_live requires --sdr-mapping expand.",
+                    "ja": "--mode sdr_live では --sdr-mapping expand のみ使用できます。",
+                }[words.code])
             if options.cinema_model:
                 if options.sdr_mapping not in {"auto", "cinema"}:
                     raise ValueError("当前亮度映射不使用逐镜调色模型。")
@@ -1294,6 +1358,12 @@ def export_command(argv):
                     options.target = output_targets(data)[0]
                 if not options.mode:
                     options.mode = recommended_mode(data, options.target)
+            if options.mode == "sdr_live" and options.target not in {"hdr10", "newdv"}:
+                raise ValueError({
+                    "zh-CN": "--mode sdr_live 仅支持 --target hdr10 或 newdv。",
+                    "en": "--mode sdr_live requires --target hdr10 or newdv.",
+                    "ja": "--mode sdr_live では --target hdr10 または newdv を指定してください。",
+                }[words.code])
             if options.speed == "fast" and not supports_fast_export(options.mode, options.target):
                 raise ValueError("--speed fast 仅适用于实际放大的 RTX 模式（rtx、rtx_compressed）。")
             if options.sample:
