@@ -180,6 +180,7 @@ class LibraryDesktopTest(unittest.TestCase):
             remove.assert_called_once_with(5, source, destination, confirm_permanent=True)
             self.assertTrue(Path(source).exists())
 
+    @patch.object(library_window.sys, "frozen", True, create=True)
     def test_login_switch_only_on_request_keeps_manual_pause(self):
         w = self.window
         self.assertFalse(w.login.isChecked())
@@ -189,7 +190,7 @@ class LibraryDesktopTest(unittest.TestCase):
         w.login.click()
         command = self.run_values[library_window.RUN_NAME]
         self.assertIn("--library-worker", command)
-        self.assertIn(str(self.db), command)
+        self.assertIn(str(self.db.resolve()), command)
         self.assertEqual(len(self.registry_writes), 1)
         self.assertTrue(w.queue.snapshot()["manual_pause"])
         w.login.click()

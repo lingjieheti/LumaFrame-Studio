@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
-from library_catalog import _redirected, _role, _SEASON, _VIDEO, output_relative
+from library_catalog import _redirected, _role, _SEASON, _VIDEO, canonical_library_path, output_relative
 
 
 _SUBTITLES = {".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt", ".smi", ".sami"}
@@ -123,29 +123,25 @@ def _within(path, root):
 
 
 def _paths(item, source_root, output_root, kept):
-    src, dest = (Path(item[k]).absolute() for k in ("source", "destination"))
+    src, dest = (canonical_library_path(item[k]) for k in ("source", "destination"))
     if (source_root is None) != (output_root is None):
         raise ValueError("Supply both library roots")
     if source_root is None:
         relative = Path(item["relative"])
-        if relative.is_absolute() or not relative.parts or ".." in relative.parts:
+        if relative.anchor or not relative.parts or ".." in relative.parts or len(relative.parts) >= min(len(src.parts), len(dest.parts)):
             raise ValueError("Invalid relative media path")
         source_root = src.parents[len(relative.parts) - 1]
         output_root = dest.parents[len(relative.parts) - 1]
         if src.relative_to(source_root) != relative:
             raise ValueError("Source disagrees with the catalog")
-    root, out = Path(source_root).absolute(), Path(output_root).absolute()
+    root, out = canonical_library_path(source_root), canonical_library_path(output_root)
     if kept:
-        if (not _within(src, root) or src.resolve() != src or not src.is_file()
+        if (not _within(src, root) or not src.is_file()
                 or src.relative_to(root) != Path(item["relative"])):
             raise ValueError("Invalid original for local sidecars")
         return src, root, root
-    # Each directory below a root must remain in the selected library. Also reject
-    # redirects above the roots that would alias the source and output trees.
-    if (root.resolve() == out.resolve() or not _within(src, root) or not _within(dest, out)
-            or out.resolve().is_relative_to(root.resolve()) != out.is_relative_to(root)
-            or (not out.is_relative_to(root) and dest.resolve().is_relative_to(root.resolve()))
-            or any(".." in p.parts for p in (src, dest, root, out))):
+    if (root == out or not _within(src, root) or not _within(dest, out)
+            or (not out.is_relative_to(root) and dest.is_relative_to(root))):
         raise ValueError("Source and destination must belong to distinct library directories")
     rel = src.relative_to(root)
     if rel != Path(item["relative"]) or dest.relative_to(out) != output_relative(item):

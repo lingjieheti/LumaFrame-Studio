@@ -54,6 +54,17 @@ def _redirected(path):
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
 
 
+def canonical_library_path(value, *, strict=False):
+    """Expand Windows 8.3 aliases after rejecting redirects in the original path."""
+    path = Path(value)
+    if ".." in path.parts:
+        raise ValueError("片库路径包含上级目录。")
+    path = path.absolute()
+    if any(_redirected(part) for part in (path, *path.parents)):
+        raise ValueError("片库路径经过符号链接或目录联接。")
+    return path.resolve(strict=strict)
+
+
 def _episode_numbers(stem, match):
     season, first = map(int, match.groups())
     numbers = {first}
@@ -196,8 +207,8 @@ def scan_library(source_root, output_root, kind="auto", *, completed=None, cance
     """
     if kind not in {"auto", "movies", "series"}:
         raise ValueError("Library kind must be auto, movies or series")
-    root = Path(source_root).expanduser().resolve(strict=True)
-    output = Path(output_root).expanduser().resolve()
+    root = canonical_library_path(Path(source_root).expanduser(), strict=True)
+    output = canonical_library_path(Path(output_root).expanduser())
     if not root.is_dir() or (output.exists() and not output.is_dir()):
         raise NotADirectoryError("Select directories for the library and its output")
     if root == output:

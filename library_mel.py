@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 import engine
+from library_catalog import canonical_library_path
 from mel import base, layers, mux
 from mel.dynamic_hdr import verify_final_hdr10plus
 
@@ -210,15 +211,13 @@ def _render(source, dest, work, mode, progress, cancel, target, sdr_mapping, spe
 
 def render(source, destination, mode, progress, cancel, *, target, sdr_mapping="expand",
            speed="quality", workspace=None, picture_ready=None):
-    source = Path(source).resolve(strict=True)
-    dest = Path(destination).resolve()
+    source = canonical_library_path(source, strict=True)
+    dest = canonical_library_path(destination)
     if source == dest or dest.exists() or dest.suffix.lower() != ".mkv" or not dest.parent.is_dir():
         raise FileExistsError("请选择独立的全新 MKV 输出路径。")
     if workspace is None:
         with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".lumaframe-mel-") as folder:
             return _render(source, dest, Path(folder), mode, progress, cancel, target, sdr_mapping, speed, picture_ready)
-    work = Path(workspace).absolute()
-    if work.is_symlink() or (hasattr(work, "is_junction") and work.is_junction()):
-        raise ValueError("无法使用重定向的恢复目录。")
+    work = canonical_library_path(workspace)
     work.mkdir(parents=True, exist_ok=True)
     return _render(source, dest, work, mode, progress, cancel, target, sdr_mapping, speed, picture_ready)

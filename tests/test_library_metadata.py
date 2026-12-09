@@ -38,7 +38,7 @@ class MetadataTests(unittest.TestCase):
         self.put("TV Shows/Release/Season 01/Subs/Show.S01E01.en.srt")
         row = scan_library(self.root, self.out, organize_folders=True)[0]
         target = self.out / "TV Shows/North (2024)/Season 01/Show.S01E01.mkv"
-        self.assertEqual(Path(row["destination"]), target)
+        self.assertEqual(Path(row["destination"]), target.resolve())
         target.parent.mkdir(parents=True)
         target.write_bytes(b"verified")
         result = organize_metadata(row, verified=True)

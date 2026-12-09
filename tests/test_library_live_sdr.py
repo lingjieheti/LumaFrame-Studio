@@ -18,6 +18,7 @@ class LibraryLiveSdrTests(unittest.TestCase):
     def selection(self, stream, scores):
         doc = {"streams": [stream], "format": {"duration": "120"}}
         with patch.object(base.engine, "_probe", return_value=doc), \
+                patch.object(base.engine, "_tool", return_value="ffmpeg"), \
                 patch.object(base.sdr_scale, "select", return_value=scores) as select:
             return base.select_live_scaler("in.mkv", None), select
 

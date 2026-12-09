@@ -39,7 +39,7 @@ class LibraryCatalogTests(unittest.TestCase):
         self.assertEqual([r["kind"] for r in rows], ["movie", "episode", "episode", "episode", "episode"])
         self.assertEqual([r["series"] for r in rows], [None, "Short", "Long", "Long", "Long"])
         self.assertEqual(rows[3]["episodes"], [2, 3])
-        self.assertEqual(rows[0]["destination"], str(self.output / "Movies/A Feature (2020)/A Feature (2020).mkv"))
+        self.assertEqual(Path(rows[0]["destination"]), (self.output / "Movies/A Feature (2020)/A Feature (2020).mkv").resolve())
         self.assertTrue(all(r["status"] == "pending" and r["action"] == "convert" for r in rows))
         self.assertFalse(self.output.exists())
 
@@ -92,7 +92,7 @@ class LibraryCatalogTests(unittest.TestCase):
         self.assertEqual([r["status"] for r in rows], ["pending", "exists"])
         verified = Mock(return_value=True)
         rows = self.scan(completed=verified)
-        verified.assert_called_once_with(second, dst)
+        verified.assert_called_once_with(second.resolve(), dst.resolve())
         self.assertEqual(rows[1]["status"], "completed")
         self.assertEqual([r["series_length"] for r in rows], [2, 2])
 
