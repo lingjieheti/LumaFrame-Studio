@@ -88,7 +88,7 @@ class _Runner:
             and not Path(args[0]).is_absolute()
         ):
             args[0] = _tool(Path(args[0]).stem)
-        worker = "--rtx-worker" in args or "--sdr-scale-worker" in args
+        worker = any(option in args for option in ("--rtx-worker", "--sdr-scale-worker", "--mel-picture", "--mel-stage"))
         env = None
         if worker and self.worker_cancel:
             env = dict(os.environ, CINEMA_RTX_CANCEL=str(self.worker_cancel))

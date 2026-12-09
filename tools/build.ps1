@@ -5,12 +5,14 @@ if (-not $Output) { $Output = Join-Path $sourceRoot "build-output" }
 $Output = [IO.Path]::GetFullPath($Output)
 $dist = Join-Path $Output "dist"
 $stage = Join-Path $dist "LumaFrameStudio"
+$specRoot = $Output
+$temporarySpec = $false
 Push-Location -LiteralPath $sourceRoot
 try {
     $modelPack = Join-Path $sourceRoot "assets/models/LumaFrame-Cinema-LUT-v1.zip"
     & $Python -c "import sys; from cinema_lut import verify_pack; verify_pack(sys.argv[1])" $modelPack
     if ($LASTEXITCODE) { throw "Missing or invalid bundled cinema model." }
-    foreach ($item in @("bin/ffmpeg.exe","bin/ffprobe.exe","bin/dovi_tool.exe","bin/mkvtoolnix/mkvmerge.exe","bin/nvenc/NVEncC64.exe")) {
+    foreach ($item in @("bin/ffmpeg.exe","bin/ffprobe.exe","bin/dovi_tool.exe","bin/hdr10plus_tool.exe","bin/mkvtoolnix/mkvmerge.exe","bin/mkvtoolnix/mkvextract.exe","bin/mkvtoolnix/mkvpropedit.exe","bin/nvenc/NVEncC64.exe")) {
         if (-not (Test-Path -LiteralPath $item)) { throw "Missing $item. Run python tools/fetch_tools.py first." }
     }
     & $Python -B tools/build_light.py --ensure
@@ -29,9 +31,15 @@ try {
         $file = Join-Path $felDir $entry.Name
         if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $entry.Value) { throw "FEL runtime checksum mismatch: $file" }
     }
+    if ([IO.Path]::GetPathRoot($sourceRoot) -ne [IO.Path]::GetPathRoot($Output)) {
+        # PyInstaller makes script paths relative to the spec, even across drive letters.
+        $specRoot = Join-Path $sourceRoot ("build-output/spec-" + [Guid]::NewGuid().ToString("N"))
+        [IO.Directory]::CreateDirectory($specRoot) | Out-Null
+        $temporarySpec = $true
+    }
     $params = @("-m","PyInstaller","--noconfirm","--onedir","--windowed","--noupx",
         "--contents-directory",".","--name","LumaFrameStudio","--icon",(Join-Path $sourceRoot "assets/icon.ico"),
-        "--distpath",$dist,"--workpath",(Join-Path $Output "cache"),"--specpath",$Output,
+        "--distpath",$dist,"--workpath",(Join-Path $Output "cache"),"--specpath",$specRoot,
         "--hidden-import","ctypes.util","--hidden-import","importlib.resources",
         "--hidden-import","inspect","--hidden-import","numbers","--hidden-import","dataclasses",
         "--hidden-import","typing","--hidden-import","platform","--hidden-import","glob","main.py")
@@ -62,4 +70,10 @@ try {
         & $InnoCompiler ("/DStageDir="+$stage) ("/O"+$Output) (Join-Path $PSScriptRoot "installer.iss")
         if ($LASTEXITCODE) { throw "Inno Setup failed ($LASTEXITCODE)" }
     }
-} finally { Pop-Location }
+} finally {
+    if ($temporarySpec) {
+        [IO.File]::Delete((Join-Path $specRoot "LumaFrameStudio.spec"))
+        [IO.Directory]::Delete($specRoot)
+    }
+    Pop-Location
+}

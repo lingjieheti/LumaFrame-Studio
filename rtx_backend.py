@@ -485,6 +485,12 @@ def run_worker(params):
         "rawvideo",
         "pipe:1",
     ]
+    conversion = rgb10_to_pq()
+    mel_padding = params.get("mel_padding")
+    if mel_padding is not None:
+        from mel.base import P7_RGB
+        left, top = mel_padding
+        conversion = f"format=gbrp10le,{P7_RGB},pad=3840:2160:{int(left)}:{int(top)}:color=black,setsar=1"
     converter = [
         *ffmpeg,
         "-f",
@@ -498,7 +504,7 @@ def run_worker(params):
         "-i",
         "pipe:0",
         "-vf",
-        rgb10_to_pq(),
+        conversion,
         "-strict",
         "-1",
         "-f",
@@ -517,6 +523,9 @@ def run_worker(params):
         mastering=params["mastering"],
         max_cll=params["max_cll"],
     )
+    if mel_padding is not None:
+        from mel.base import FIXED_GOP
+        encoder[-2:-2] = FIXED_GOP
     quality = nvvfx.QualityLevel.ULTRA if compressed else nvvfx.QualityLevel.HIGHBITRATE_ULTRA
     strength = 0.6 if compressed else 1.0
     print(

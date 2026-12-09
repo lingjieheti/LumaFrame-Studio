@@ -1,5 +1,6 @@
 * text=auto
 *.py text eol=lf
+tools/light_native.c text eol=lf
 *.md text eol=lf
 *.ps1 text eol=crlf
 licenses/* -text

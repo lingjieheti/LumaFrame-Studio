@@ -11,6 +11,7 @@
 | FFmpeg / FFprobe 8.1 | Gyan Windows x64 full 静态构建，GPLv3。Windows 安装程序从 Gyan 获取独立的 ffmpeg.exe 与 ffprobe.exe，许可在 `licenses/FFmpeg.txt` | [8.1 原始二进制](https://github.com/GyanD/codexffmpeg/releases/tag/8.1) · [Gyan 指定的 FFmpeg 源码 9047fa1b08](https://github.com/FFmpeg/FFmpeg/tree/9047fa1b08) · [构建类型与第三方库清单](https://www.gyan.dev/ffmpeg/builds/#libraries) |
 | 独立测光程序及 FFmpeg 8.1 共享库 | `light_native.exe` 和 Gyan full shared 运行库均采用 GPLv3。安装程序单独获取和校验六个共享库。缺少运行库或 CPU 不兼容时，使用原有 FFmpeg 测光流程 | [源码、许可证及重建说明](licenses/light-native.md) · [共享库上游发行包](https://github.com/GyanD/codexffmpeg/releases/download/8.1/ffmpeg-8.1-full_build-shared.7z) |
 | dovi_tool / dolby_vision 2.3.4 | RPU 解析、编辑、生成和回读。两者均为 MIT，版权属 quietvoid，见 `licenses/dovi_tool-LICENSE.txt` 和 `licenses/libdovi-LICENSE.txt` | [发行包](https://github.com/quietvoid/dovi_tool/releases/tag/2.3.4) · [含 Rust 依赖锁文件的源码](https://github.com/quietvoid/dovi_tool/tree/2.3.4) |
+| hdr10plus_tool 1.7.2 | 片库队列提取和校验 HDR10+ 动态元数据。MIT，版权 2025 quietvoid，随附 `licenses/hdr10plus_tool-LICENSE.txt` | [对应版本源码及许可](https://github.com/quietvoid/hdr10plus_tool/tree/1.7.2) · [Windows 发行包](https://github.com/quietvoid/hdr10plus_tool/releases/tag/1.7.2) |
 | MKVToolNix 104.0 | 使用 mkvmerge.exe 封装 Matroska。上游附 GNU GPLv2 及组件声明，位于 `bin/mkvtoolnix/doc` | [版本对应源码](https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz) · [Windows 发行目录](https://mkvtoolnix.download/windows/releases/104.0/) |
 | NVEncC 9.41 x64 | NVEncC64.exe，rigaya 的 NVEnc 代码为 MIT，其他组件依各自条款。完整上游声明见 `licenses/NVEnc-license.txt`，原文采用日文 Windows 编码 | [上游 9.41 源码](https://github.com/rigaya/NVEnc/tree/9.41) · [发布包](https://github.com/rigaya/NVEnc/releases/tag/9.41) · [构建说明](https://github.com/rigaya/NVEnc/blob/9.41/Build.en.md) |
 | NVEncC 使用的 FFmpeg 9.0.1 DLL | 发布包内六个独立共享库，分别为 avcodec、avdevice、avfilter、avformat、avutil、swresample。各自的运行时许可函数返回 LGPL version 3 or later。见 `licenses/NVEnc-components.txt` 及 `licenses/NVEnc-FFmpeg-LGPL-3.0.txt` | [rigaya 的对应源码、依赖与补丁包](https://github.com/rigaya/ffmpeg_dlls_for_hwenc/releases/download/20260812/ffmpeg_lgpl_src_20260812.7z) · [构建脚本](https://github.com/rigaya/build_scripts) |
@@ -48,5 +49,13 @@
 ## 可选 NVIDIA RTX Video Effects
 
 选择 RTX AI 模式后，软件从 NVIDIA 的 Python 包索引获取 `nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl`，约 416 MiB。校验值为 `cebaa12411f7e22b39293205c5c4d07b8073d14ca1e0e7727ee4375207a36445`。该包和模型按 NVIDIA 上游专有条款使用，运行库在用户机器上缓存并保留其声明。GPU 驱动及 Windows 系统运行库由各自供应商提供。[NVIDIA 包索引](https://pypi.nvidia.com/nvidia-vfx/) · [NVIDIA VFX 文档](https://docs.nvidia.com/maxine/vfx/latest/Filters/VideoSuperResolution.html)
+
+## 可选 TMDB 片库资料
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+1.9.0 的片库队列默认使用本地 NFO 与配图。用户显式启用在线补全并提供自己的 API Read Access Token 后，程序通过 TMDB 的 HTTPS API 查询已绑定的作品 ID，通过官方图像 CDN 获取缺失的海报、背景或剧照。导出记录列出本次采用的资料或图片地址及条款。影片资料与图片仅在需要时下载到用户选择的输出目录。安装包内的 `assets/tmdb-logo.svg` 是用于署名的官方标志，保留 TMDB 官方开发者文档使用的原始文件。[官方开发者文档标志](https://files.readme.io/29c6fee-blue_short.svg) · [图片接口说明](https://developer.themoviedb.org/docs/image-basics)
+
+TMDB 的 API 与图像使用适用其服务条款。官方允许按要求署名的非商业 API 使用，商业使用应向 TMDB 申请相应授权。软件中的「关于 TMDB」提供服务署名。[API 条款](https://www.themoviedb.org/api-terms-of-use) · [官方授权与署名说明](https://developer.themoviedb.org/docs/faq) · [TMDB](https://www.themoviedb.org/)
 
 Dolby Vision、NVIDIA、GeForce、RTX 和 Qt 等名称与标识属于各自权利人。杜比测试素材的出处与复现方法见[验证记录](docs/dolby-validation.md)，发行物仅包含本项目代码和所列组件。

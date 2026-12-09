@@ -65,6 +65,8 @@ PACKAGES = (
         "4d14b615819d2e106893d68114e45f7bbe8092dcb4c7c3599a0c0a52313321a9",
         {
             "mkvtoolnix/mkvmerge.exe": "bin/mkvtoolnix/mkvmerge.exe",
+            "mkvtoolnix/mkvextract.exe": "bin/mkvtoolnix/mkvextract.exe",
+            "mkvtoolnix/mkvpropedit.exe": "bin/mkvtoolnix/mkvpropedit.exe",
             "mkvtoolnix/doc/COPYING.txt": "bin/mkvtoolnix/doc/COPYING.txt",
             **{
                 f"mkvtoolnix/doc/licenses/{n}.txt": f"bin/mkvtoolnix/doc/licenses/{n}.txt"
@@ -81,6 +83,16 @@ PACKAGES = (
         f"{GH}/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_16-0-4-1.glsl",
         "d5a24a271e5d9a3f7f7a053b150c460a44c25b3cf7f770857d57cc3a2e1c9965",
         {"": "shaders/FSRCNNX_x2_16-0-4-1.glsl"},
+    ),
+    Package(
+        f"{GH}/quietvoid/hdr10plus_tool/releases/download/1.7.2/hdr10plus_tool-1.7.2-x86_64-pc-windows-msvc.zip",
+        "82b2d560073941b14c6511a431f429e33e134e5caefb60d7e8f6f6e6da8e16ba",
+        {"hdr10plus_tool.exe": "bin/hdr10plus_tool.exe"},
+    ),
+    Package(
+        f"{RAW}/quietvoid/hdr10plus_tool/1.7.2/LICENSE",
+        "f35d4515dd8d81c7996af2b20e9605561d1af0c21bc12ba7cc4fa4c60aed2178",
+        {"": "licenses/hdr10plus_tool-LICENSE.txt"},
     ),
     Package(
         f"{RAW}/quietvoid/dovi_tool/2.3.4/LICENSE", DOVI_MIT, {"": "licenses/dovi_tool-LICENSE.txt"}

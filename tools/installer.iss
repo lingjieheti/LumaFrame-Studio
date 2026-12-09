@@ -1,7 +1,7 @@
 #ifndef StageDir
   #error Build using tools/build.ps1
 #endif
-#define StudioVersion "1.8.4"
+#define StudioVersion "1.9.0"
 [Setup]
 AppId={{E839665F-01D2-43AC-BA81-5C5B30A03C17}
 AppName=LumaFrame Studio
@@ -89,6 +89,20 @@ procedure InitializeWizard();
 begin
   DownloadPage := CreateDownloadPage(CustomMessage('MediaTitle'), CustomMessage('MediaText'), nil);
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Key, Name, Command, ProgramPath: String;
+begin
+  if CurUninstallStep <> usPostUninstall then exit;
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  Name := 'LumaFrameStudioLibraryQueue';
+  ProgramPath := Lowercase(ExpandConstant('{app}\LumaFrameStudio.exe'));
+  if RegQueryStringValue(HKCU, Key, Name, Command) and
+      ((Pos('"' + ProgramPath + '" --library-worker ', Lowercase(Command)) = 1) or
+       (Pos(ProgramPath + ' --library-worker ', Lowercase(Command)) = 1)) then
+    RegDeleteValue(HKCU, Key, Name);
 end;
 
 function MediaFile(Param: String): String;

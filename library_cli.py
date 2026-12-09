@@ -1,0 +1,49 @@
+"""Command-line access to the same persistent queue used in Studio."""
+import argparse
+import json
+from pathlib import Path
+
+from library_catalog import scan_library
+from library_runner import LibraryQueue, default_state_path, start_background
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="LumaFrameStudio --library")
+    parser.add_argument("--state", type=Path, default=default_state_path(), help="Queue database")
+    commands = parser.add_subparsers(dest="command", required=True)
+    add = commands.add_parser("add", help="Scan and enqueue a library; use resume to start")
+    add.add_argument("source", type=Path)
+    add.add_argument("--output", type=Path, required=True)
+    add.add_argument("--kind", choices=("auto", "movies", "series"), default="auto")
+    add.add_argument("--live-action-sdr", action="store_true",
+                     help="This batch is live action; sample compatible compressed SDR for Spline36")
+    add.add_argument("--tmdb", action="store_true",
+                     help="Fill missing Kodi data for a bound TMDB ID using TMDB_READ_TOKEN")
+    add.add_argument("--organize-folders", action="store_true",
+                     help="Name output folders from identified local NFO titles and years")
+    commands.add_parser("status", help="Print a JSON queue snapshot")
+    commands.add_parser("pause", help="Finish active work before pausing")
+    commands.add_parser("resume", help="Start or resume the background worker")
+    commands.add_parser("retry", help="Requeue failed items for another attempt")
+    opts = parser.parse_args(argv)
+    queue = LibraryQueue(opts.state)
+    if opts.command == "add":
+        kwargs = {"organize_folders": True} if opts.organize_folders else {}
+        items = scan_library(opts.source, opts.output, opts.kind, completed=queue.is_completed, **kwargs)
+        for item in items:
+            if opts.live_action_sdr:
+                item["live_action_sdr"] = True
+            if opts.tmdb:
+                item["tmdb_online"] = True
+        count = queue.enqueue(items)
+        print(json.dumps({"enqueued": count}))
+    elif opts.command == "status":
+        print(json.dumps(queue.snapshot(), ensure_ascii=False))
+    elif opts.command == "pause":
+        queue.pause()
+    elif opts.command == "resume":
+        queue.resume()
+        start_background(queue.path)
+    else:
+        queue.retry_failed()
+    return 0

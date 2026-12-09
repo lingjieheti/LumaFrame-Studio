@@ -4,7 +4,9 @@ import os
 import sys
 from pathlib import Path
 
-if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("--rtx-worker", "--sdr-scale-worker"):
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in (
+    "--rtx-worker", "--sdr-scale-worker", "--mel-picture", "--mel-stage", "--library-worker", "--library"
+):
     for channel, fd in (("stdout", 1), ("stderr", 2)):
         if getattr(sys, channel) is None:
             try:
@@ -15,6 +17,19 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("--rtx-worke
                 )
             except OSError:
                 setattr(sys, channel, open(os.devnull, "w"))
+    if sys.argv[1] == "--library":
+        from library_cli import main as library_command
+        raise SystemExit(library_command(sys.argv[2:]))
+    if sys.argv[1] == "--library-worker":
+        from library_runner import worker_main
+        raise SystemExit(worker_main(sys.argv[2:]))
+    if sys.argv[1] == "--mel-stage":
+        from library_mel import stage_main
+        raise SystemExit(stage_main(sys.argv[2:]))
+    if sys.argv[1] == "--mel-picture":
+        import json
+        from mel.base import encode
+        raise SystemExit(encode(json.loads(sys.argv[2])))
     if sys.argv[1] == "--sdr-scale-worker":
         from sdr_scale import worker
 
@@ -71,7 +86,7 @@ from localization import LANGUAGES, Translator, resolve_language
 
 from encode_policy import nvidia_gpu_name, output_targets, recommended_mode
 
-VERSION = "1.8.4"
+VERSION = "1.9.0"
 REPO = "https://github.com/lingjieheti/LumaFrame-Studio"
 SPONSOR = "https://github.com/lingjieheti/suzerain-save-studio/blob/main/SPONSOR.md"
 TARGETS = {
@@ -333,6 +348,11 @@ class Studio(QMainWindow):
             self.nav.append(b)
             self.rail_labels.append((b, title))
             rb.addWidget(b)
+        self.library_button = GlassButton("片库队列", "folder", "nav")
+        self.library_button.clicked.connect(self.open_library)
+        self.rail_labels.append((self.library_button, "片库队列"))
+        rb.addWidget(self.library_button)
+        self.library_window = None
         rb.addStretch()
         divisor = QFrame()
         divisor.setObjectName("rule")
@@ -642,6 +662,8 @@ class Studio(QMainWindow):
         self.settings.setValue("uiLanguage", self.language_choice)
         self.words = Translator(resolve_language(self.language_choice, QLocale.system().uiLanguages()))
         self.translate_interface()
+        if self.library_window is not None:
+            self.library_window.set_language(self.words)
 
     def translate_interface(self):
         app = QApplication.instance()
@@ -694,6 +716,18 @@ class Studio(QMainWindow):
         self.page_host.addWidget(scroll, 1)
         self.stack.addWidget(page)
         return v
+
+    def open_library(self):
+        from library_window import LibraryWindow
+        if self.library_window is None:
+            try:
+                self.library_window = LibraryWindow(self, self.words, self.settings)
+            except (OSError, RuntimeError) as exc:
+                QMessageBox.warning(self, self.words.text("片库队列"), str(exc))
+                return
+        self.library_window.show()
+        self.library_window.raise_()
+        self.library_window.activateWindow()
 
     def show_page(self, i):
         self.stack.setCurrentIndex(i)
@@ -780,6 +814,7 @@ class Studio(QMainWindow):
             if self.dark
             else ("#20253a", "#535e75", "#fcfcff", "#d5dbe7", "#f2f4fa", "#5353bf")
         )
+        self.queue_colors = (card, inp, fg, accent, "#20253a" if self.dark else "#ffffff", mut)
         field_bg = inp if self.solid or not self.allow_transparency else (
             "rgba(24, 29, 42, 200)" if self.dark else "rgba(235, 239, 248, 150)"
         )
@@ -842,6 +877,8 @@ class Studio(QMainWindow):
         QMessageBox QPushButton:focus {{border:2px solid {accent};padding:5px 11px;}}
         QToolTip {{background:{card};color:{fg};border:1px solid {edge};padding:4px 7px;}}
         """)
+        if self.library_window is not None:
+            self.library_window.apply_theme()
         self.root.update()
         for w in self.findChildren(QWidget):
             QWidget.update(w)
