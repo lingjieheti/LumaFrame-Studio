@@ -240,6 +240,7 @@ def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
     n=len(times)
     with tempfile.TemporaryDirectory(prefix=".base-",dir=dest.parent) as folder:
         scratch=Path(folder)
+        source_pcm = aux_tracks.prepare_pcm(source, data, engine._tool("ffmpeg"), runner)
         picture_src,picture_v=source,video
         if kind=="dv" and info["dv_profile"] not in (8,):
             # The bundled engine first reconstructs P5 or the full original P7 BL/EL
@@ -270,9 +271,14 @@ def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
             if kind=="sdr" or not cll or (aw,ah)!=(video["width"],video["height"]):
                 light=engine._Stage(progress,"light","测量有效画面峰值和平均亮度","frames",37,59)
                 refine=engine._Stage(progress,"light_refine","复核亮度边界帧","frames",59,60)
+                wait_gpu=engine._Stage(progress,"gpu_light_wait","等待上一项显卡测光完成","frames",37,37)
+                light_stages={"light":light,"light_refine":refine,"gpu_light_wait":wait_gpu}
                 light(0,n)
+                if raw == encoded_picture and recorded.get("_gpu_picture_sha256"):
+                    runner.gpu_picture = (encoded_picture, recorded["_gpu_picture_sha256"])
+                    runner.gpu_picture_lease = recorded.get("_gpu_picture_lease")
                 levels=measure_content_light(raw,CANVAS,offsets,n,scratch,runner,
-                     progress=lambda i,total,key:(refine if key=="light_refine" else light)(i,total))
+                     progress=lambda i,total,key:light_stages.get(key,light)(i,total))
                 measured=scratch/"light.hevc"
                 hdr10.write_content_light(raw,measured,levels)
                 if raw != encoded_picture:
@@ -310,9 +316,11 @@ def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
         engine._mux(source,single,output,dict(target_width=3840,target_height=2160,fps=info["fps"]),
                     timing,original,subtitle_mux_runner(original,runner),engine._audio_starts(source,data,runner),chapter_file)
         single.unlink()
+        outdata=engine._probe(output,runner)
+        auxiliary=aux_tracks.verify(source,output,data,outdata,scratch,engine._tool("ffmpeg"),
+                                   source_pcm=source_pcm,runner=runner)
         proof=dovi.verify_rpu(rpu,output,scratch,runner,**({"active_area":offsets,"canvas":CANVAS} if kind!="dv" else {}))
         require(proof["frame_count"]==n,"Final metadata count changed")
-        outdata=engine._probe(output,runner)
         ov=engine._video(outdata)
         fields=("width","height","pix_fmt","color_primaries","color_transfer","color_space","color_range","chroma_location")
         require(tuple(ov.get(k) for k in fields)==(3840,2160,"yuv420p10le","bt2020","smpte2084","bt2020nc","tv","topleft"),
@@ -330,7 +338,6 @@ def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
         engine._verify_other(stream_data,outdata,original,engine._mkv_inventory(output,runner),chapter_streams,
                              original["container"]["type"]=="Matroska" or chapter_file is not None,source,output,runner,
                              pgs_packets=(pgs,opgs))
-        auxiliary=aux_tracks.verify(source,output,data,outdata,scratch,engine._tool("ffmpeg"))
         if plus:
             check=dynamic_hdr.ensure_hdr10plus(source,output,None,scratch/"final-hdr10plus",expected_frames=n)
             require(not check["repaired"] and check["sha256"]==keep_hdrplus["sha256"],"Final HDR10+ changed")
@@ -342,6 +349,8 @@ def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
                    source_assumptions=info["assumptions"],active_width=aw,active_height=ah,padding=offsets,
                    rpu_source="original" if kind=="dv" else "measured",rgba_upscaler="RTX" if
                    video["width"]<aw or video["height"]<ah else "native",timestamp_count=n)
+        if getattr(runner, "light_backend", None):
+            facts["static_light_first_pass"] = runner.light_backend
         if plus: facts["hdr10plus"]={k:v for k,v in keep_hdrplus.items() if k!="path"}
         if live_scaler:
             facts.update(live_scaler)

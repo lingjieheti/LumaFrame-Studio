@@ -14,28 +14,47 @@ def scan(encoded, canvas, rect, chroma, total, run, progress):
             or Path(encoded).suffix.lower() != ".hevc" or not HELPER.is_file()
             or not all((HELPER.parent / name).is_file() for name in LIBRARIES)):
         return None
-    rows = []
+    import gpu_static
 
-    def accept(line):
-        frame, peak, mean = line.split()
-        peak, mean = float(peak), float(mean)
-        if not (int(frame) == len(rows) < total and 0 <= peak <= 10000 and 0 <= mean <= peak + 1e-6):
-            raise ValueError("Invalid native light record")
-        rows.append((peak, min(peak, mean)))
-        if progress and len(rows) % 16 == 0 and len(rows) < total:
-            progress(len(rows), total, "light")
+    def collect(helper, source, expected, report):
+        rows = []
 
-    try:
-        # The helper checks OS and CPU AVX2 support before running vector code.
-        if progress:
-            progress(0, total, "light")
-        run([HELPER, encoded, total, left, top, width, height, chroma], accept, collect=False)
-    except InterruptedError:
-        raise
-    except (OSError, RuntimeError, ValueError, OverflowError):
-        return None
-    if len(rows) != total:
-        return None
+        def accept(line):
+            if gpu_static.storage_error(line):
+                raise OSError(5, line)
+            frame, peak, mean = line.split()
+            peak, mean = float(peak), float(mean)
+            if not (int(frame) == len(rows) < expected and 0 <= peak <= 10000 and 0 <= mean <= peak + 1e-6):
+                raise ValueError("Invalid native light record")
+            rows.append((peak, min(peak, mean)))
+            if report and len(rows) % 16 == 0 and len(rows) < expected:
+                report(len(rows), expected, "light")
+
+        if report:
+            report(0, expected, "light")
+        run([helper, source, expected, left, top, width, height, chroma], accept, collect=False)
+        if len(rows) != expected:
+            raise ValueError("Missing decoded frames")
+        return rows
+
+    rows = None
+    if HELPER.with_name("light_gpu.exe").is_file() and gpu_static.eligible(encoded, rect, chroma, total, run):
+        from gpu_wait import measurement_turn
+        waiting = (lambda: progress(0, total, "gpu_light_wait")) if progress else None
+        with measurement_turn(total, getattr(run, "cancel", None), waiting) as allowed:
+            if allowed:
+                rows = gpu_static.calibrated(encoded, rect, chroma, total, run, progress, HELPER, LIBRARIES, collect)
+    if rows is None:
+        try:
+            rows = collect(HELPER, encoded, total, progress)
+        except InterruptedError:
+            raise
+        except (OSError, RuntimeError, ValueError, OverflowError) as exc:
+            if gpu_static.storage_error(exc):
+                raise
+            return None
+    elif hasattr(run, "gpu_picture"):
+        run.light_backend = "nvdec_cuda"
     if progress:
         progress(total, total, "light")
     return rows

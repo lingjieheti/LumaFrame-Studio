@@ -3,12 +3,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import shutil
 import sys
 import tempfile
 
 import engine
+import gpu_static
 from library_catalog import canonical_library_path
 from mel import base, layers, mux
 from mel.dynamic_hdr import verify_final_hdr10plus
@@ -108,25 +109,48 @@ def _scratch(work, name):
             shutil.rmtree(folder)
 
 
-def _checkpoint(work, name, suffix, build, cancel, progress, bounds):
+def _checkpoint(work, name, suffix, build, cancel, progress, bounds, *, picture_locks=None):
     """Only accept a completed file with its exact readback digest and verification data."""
     artifact, receipt = work / (name + suffix), work / (name + ".json")
+    lease = None
+    def picture_digest(identity):
+        nonlocal lease
+        stage = engine._Stage(progress, "checkpoint_hevc", "校验阶段文件", "bytes", *bounds)
+        stage(0, identity[2])
+        lease = picture_locks.enter_context(gpu_static.checkpoint_lease(
+            artifact, identity, cancel, lambda done: stage(done, identity[2])))
+        return lease.sha256
     if receipt.is_file():
         record = json.loads(receipt.read_bytes())
-        if (_identity(artifact) != record["identity"] or
-                _digest(artifact, cancel, progress, bounds) != record["sha256"]):
+        identity = _identity(artifact)
+        if identity != record["identity"]:
             raise ValueError("已保存的阶段文件校验失败：" + name)
-        return artifact, record["proof"]
-    if artifact.exists():
-        # Only this job owns this pair of fixed paths. An interrupted publication
-        # without a matching receipt is rebuilt from the last verified stage.
-        artifact.unlink()
-    with _scratch(work, name) as folder:
-        candidate = folder / artifact.name
-        proof = build(folder, candidate)
-        digest = _digest(candidate, cancel, progress, bounds)
-        os.rename(candidate, artifact)
-        _write_json(receipt, {"identity": _identity(artifact), "sha256": digest, "proof": proof})
+        digest = picture_digest(identity) if picture_locks is not None else _digest(artifact, cancel, progress, bounds)
+        if digest != record["sha256"]:
+            raise ValueError("已保存的阶段文件校验失败：" + name)
+        proof = record["proof"]
+    else:
+        if artifact.exists():
+            # Only this job owns this pair of fixed paths. An interrupted publication
+            # without a matching receipt is rebuilt from the last verified stage.
+            artifact.unlink()
+        with _scratch(work, name) as folder:
+            candidate = folder / artifact.name
+            proof = build(folder, candidate)
+            if picture_locks is None:
+                digest = _digest(candidate, cancel, progress, bounds)
+                os.rename(candidate, artifact)
+            else:
+                # A deny-delete handle precludes renaming. Publish the file name first,
+                # bind the same file identity under the lease, then commit the receipt.
+                identity = _identity(candidate)
+                os.rename(candidate, artifact)
+                digest = picture_digest(identity)
+            _write_json(receipt, {"identity": _identity(artifact), "sha256": digest, "proof": proof})
+    if name == "picture":
+        proof = dict(proof, _gpu_picture_sha256=digest)
+        if lease is not None:
+            proof["_gpu_picture_lease"] = lease
     return artifact, proof
 
 
@@ -153,13 +177,15 @@ def _render(source, dest, work, mode, progress, cancel, target, sdr_mapping, spe
         if picture_ready is not None:
             picture_ready()
             picture_ready = None
-    def picture_stage(build):
-        cached = _checkpoint(work, "picture", ".hevc", build, cancel, progress, (25, 26))
-        release_encoder()
-        return cached
     def make_base(folder, out):
-        kwargs = {"live_scaler": live_scaler} if live_scaler else {}
-        return base.build(source, out, _BaseProgress(progress), cancel, picture_stage, **kwargs)
+        with ExitStack() as locks:
+            def picture_stage(build):
+                hold = locks if os.name == "nt" and os.environ.get("LUMAFRAME_GPU_LIGHT") != "0" else None
+                cached = _checkpoint(work, "picture", ".hevc", build, cancel, progress, (25, 26), picture_locks=hold)
+                release_encoder()
+                return cached
+            kwargs = {"live_scaler": live_scaler} if live_scaler else {}
+            return base.build(source, out, _BaseProgress(progress), cancel, picture_stage, **kwargs)
     master, bl = _checkpoint(work, "base", ".mkv", make_base, cancel, progress, (69, 71))
     if not bl.get("verified") or (bl["width"], bl["height"]) != (3840, 2160):
         raise ValueError("4K 基础层未通过验收。")

@@ -12,6 +12,8 @@ import tempfile
 from urllib.request import Request, urlopen
 
 
+from light_gpu import build_gpu
+
 HERE = Path(__file__).resolve().parent
 SRC = HERE / "light_native.c"
 PACKAGE = "ffmpeg-8.1-full_build-shared"
@@ -27,6 +29,7 @@ DLLS = {
     "swscale-9.dll": "8f657c4ea22a6ccb870a5e4db266f690181100253d8be99c024ea85a6442de64",
 }
 EXE = "light_native.exe"
+GPU = "light_gpu.exe"
 MANIFEST = "build.json"
 FLAGS = ["-std=c11", "-O3", "-march=x86-64", "-ffp-contract=off", "-municode", "-static-libgcc",
          "-s", "-Wl,--no-insert-timestamp"]
@@ -80,18 +83,20 @@ def compiler(option):
 
 
 def inputs():
-    return {"source_sha256": sha(SRC), "build_script_sha256": sha(Path(__file__)),
+    return {"gpu_sources": {p.name: sha(p) for p in sorted(build_gpu.HERE.iterdir()) if p.is_file()},
+            "source_sha256": sha(SRC), "build_script_sha256": sha(Path(__file__)),
             "archive_sha256": ARCHIVE_SHA256, "dll_sha256": DLLS, "flags": FLAGS}
 
 
 def verify(folder):
-    expected = {EXE, MANIFEST, *DLLS}
+    expected = {EXE, GPU, MANIFEST, *DLLS}
     require({p.name for p in folder.iterdir()} == expected, f"Unexpected or incomplete light runtime: {folder}")
     data = json.loads((folder / MANIFEST).read_bytes())
     require(data["inputs"] == inputs(), "Source, settings or dependencies changed. Rebuild the light helper.")
     for name, checksum in DLLS.items():
         check_file(folder / name, checksum)
     check_file(folder / EXE, data["exe_sha256"])
+    check_file(folder / GPU, data["gpu_sha256"])
     result = subprocess.run([folder / EXE, "--check-cpu"], capture_output=True)
     require(result.returncode in (0, 4), f"Unable to start the light helper, status {result.returncode}")
     print(f"Verified {folder / EXE}: {data['exe_sha256']}, CPU status {result.returncode}")
@@ -106,7 +111,7 @@ def build(args, folder):
     folder.parent.mkdir(parents=True, exist_ok=True)
     if folder.exists():
         require(not folder.is_symlink() and not folder.is_junction() and
-                all(p.name in {EXE, MANIFEST, *DLLS} and p.is_file() and not p.is_symlink()
+                all(p.name in {EXE, GPU, MANIFEST, *DLLS} and p.is_file() and not p.is_symlink()
                     for p in folder.iterdir()), f"Unexpected files in {folder}, refusing to overwrite")
     with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".light-build-") as td:
         work = Path(td)
@@ -124,12 +129,13 @@ def build(args, folder):
         subprocess.run([gcc, *FLAGS, "-I", upstream / "include", "-L", upstream / "lib",
                         SRC, "-o", stage / EXE, "-lavformat", "-lavcodec", "-lavfilter", "-lavutil", "-lm"],
                        check=True)
+        build_gpu.build(gcc, FLAGS, upstream, work, stage / GPU)
         version = subprocess.check_output([gcc, "--version"], text=True).splitlines()[0]
-        metadata = {"inputs": inputs(), "compiler": version, "exe_sha256": sha(stage / EXE)}
+        metadata = {"inputs": inputs(), "compiler": version, "exe_sha256": sha(stage / EXE), "gpu_sha256": sha(stage / GPU)}
         (stage / MANIFEST).write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         verify(stage)
         folder.mkdir(exist_ok=True)
-        for name in [*DLLS, EXE, MANIFEST]:
+        for name in [*DLLS, EXE, GPU, MANIFEST]:
             candidate, target = stage / name, folder / name
             if not target.is_file() or sha(target) != sha(candidate):
                 os.replace(candidate, target)
@@ -146,7 +152,13 @@ def main():
     parser.add_argument("--dest", type=Path, default=HERE.parent, help="Root receiving bin/light")
     parser.add_argument("--gcc", help="Absolute path to WinLibs x86_64 GCC")
     parser.add_argument("--seven-zip", help="Path to 7z.exe")
+    parser.add_argument("--check-ptx", type=Path, metavar="NVRTC_DLL", help="Recompile the CUDA source and compare shipped PTX")
     args = parser.parse_args()
+    if args.check_ptx:
+        rebuilt = build_gpu.generate_ptx(args.check_ptx)
+        require(rebuilt.decode("ascii").splitlines() == (build_gpu.HERE / "kernels.ptx").read_text("ascii").splitlines(), "NVRTC output differs")
+        print("Recompiled PTX is identical.")
+        return
     folder = args.dest.resolve() / "bin" / "light"
     if args.verify or (args.ensure and (folder / MANIFEST).exists()):
         verify(folder)

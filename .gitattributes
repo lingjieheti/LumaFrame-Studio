@@ -8,3 +8,5 @@ licenses/* -text
 *.png binary
 *.ico binary
 *.jpg binary
+
+tools/light_gpu/* text eol=lf

@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import tempfile
+from . import pcm
 
 
 def streams(data):
@@ -36,14 +37,31 @@ def scan(ffmpeg,path,tracks,convert,scratch):
     return [(hashes[i].hexdigest(),times[i],ticks[i]) for i in range(len(tracks))]
 
 
-def verify(source, dest, before, after, scratch, ffmpeg):
+def prepare_pcm(source, data, ffmpeg, runner=None):
+    return pcm.read(source, streams(data), ffmpeg, runner)
+
+
+def verify(source, dest, before, after, scratch, ffmpeg, *, source_pcm=None, runner=None):
     a,b=streams(before),streams(after)
     if len(a)!=len(b): raise ValueError("Audio/subtitle count changed")
     converted=[i for i,(s,t) in enumerate(zip(a,b)) if s["codec_name"]=="mov_text" and t["codec_name"]=="subrip"]
-    old=scan(ffmpeg,source,a,converted,scratch) if a else []
-    new=scan(ffmpeg,dest,b,converted,scratch) if b else []
+    if [pcm.eligible(s) for s in a] != [pcm.eligible(s) for s in b]:
+        raise ValueError("PCM track codec or order changed")
+    packet_ids = [i for i, track in enumerate(a) if not pcm.eligible(track)]
+    converted_packets = [n for n, i in enumerate(packet_ids) if i in converted]
+    old = scan(ffmpeg, source, [a[i] for i in packet_ids], converted_packets, scratch) if packet_ids else []
+    new = scan(ffmpeg, dest, [b[i] for i in packet_ids], converted_packets, scratch) if packet_ids else []
+    packets = dict(zip(packet_ids, zip(old, new, strict=True), strict=True))
+    old_pcm = source_pcm if source_pcm is not None else prepare_pcm(source, before, ffmpeg, runner)
+    if old_pcm is not None and old_pcm[0] != pcm.identity(source):
+        raise ValueError("Source changed after initial PCM verification")
+    new_pcm = prepare_pcm(dest, after, ffmpeg, runner)
     proof=[]
-    for i,((ash,ats,atb),(bsh,bts,btb)) in enumerate(zip(old,new)):
+    for i, track in enumerate(a):
+        if pcm.eligible(track):
+            proof.append(pcm.compare(old_pcm[1][track["index"]], new_pcm[1][b[i]["index"]]))
+            continue
+        (ash,ats,atb),(bsh,bts,btb) = packets[i]
         if ash!=bsh or len(ats)!=len(bts):
             raise ValueError(f"Audio/subtitle packet content or cue count changed on track {i} ({a[i]['codec_name']})")
         delta=max((abs(x-y) for x,y in zip(ats,bts)),default=0)

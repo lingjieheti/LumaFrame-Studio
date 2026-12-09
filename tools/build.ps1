@@ -57,6 +57,9 @@ try {
     foreach ($name in @("light_native.c","build_light.py")) {
         Copy-Item -LiteralPath (Join-Path $sourceRoot "tools/$name") -Destination $lightSource -Force
     }
+    $gpuSources = Join-Path $lightSource "light_gpu"
+    New-Item -ItemType Directory -Path $gpuSources -Force | Out-Null
+    Get-ChildItem -LiteralPath (Join-Path $sourceRoot "tools/light_gpu") -File | Copy-Item -Destination $gpuSources -Force
     & $Python -B tools/build_light.py --verify --dest $stage
     if ($LASTEXITCODE) { throw "The staged light helper did not pass verification." }
     if ($InnoCompiler) {

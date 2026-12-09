@@ -1,4 +1,6 @@
 import os
+from contextlib import ExitStack
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -81,6 +83,35 @@ class MelCheckpointTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.render()
         self.encoder_ready.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Requires Windows deny-write/delete handles")
+    def test_picture_checkpoint_new_and_restart_keep_only_a_transient_lease(self):
+        self.work.mkdir()
+        def create(folder, path):
+            path.write_bytes(b"checkpoint-picture")
+            return {"frames": 24}
+        def load(locks, builder):
+            return mel._checkpoint(self.work, "picture", ".hevc", builder, self.cancel,
+                                   lambda *_: None, (0, 1), picture_locks=locks)
+        with ExitStack() as fresh:
+            artifact, proof = load(fresh, create)
+            with self.assertRaises(PermissionError):
+                artifact.open("wb")
+            issued = proof["_gpu_picture_lease"]
+            issued.check(artifact, proof["_gpu_picture_sha256"])
+        self.assertTrue(issued.stream.closed)
+        receipt = json.loads((self.work / "picture.json").read_bytes())
+        self.assertEqual(receipt["proof"], {"frames": 24})
+        with ExitStack() as resume:
+            _, again = load(resume, Mock(side_effect=AssertionError))
+            self.assertIsNot(issued, again["_gpu_picture_lease"])
+            self.assertEqual(again["_gpu_picture_sha256"], receipt["sha256"])
+        before = artifact.stat()
+        artifact.write_bytes(b"!" * before.st_size)
+        os.utime(artifact, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with ExitStack() as resume, self.assertRaises(ValueError):
+            load(resume, Mock(side_effect=AssertionError))
+        artifact.write_bytes(b"unlocked after verification failure")
         self.assertFalse(self.dest.exists())
 
 
