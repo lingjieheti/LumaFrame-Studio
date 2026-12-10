@@ -9,6 +9,7 @@ import re
 
 import mmap
 import subprocess
+import tempfile
 from .telemetry import report
 from ai import app_dir, nvenc_exe
 
@@ -27,6 +28,14 @@ def run(args):
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def extract_mel_rpu(source, original, mel):
+    run([DT, "extract-rpu", source, "-o", original])
+    with tempfile.TemporaryDirectory(dir=original.parent) as folder:
+        conversion = Path(folder) / "mode.json"
+        conversion.write_text('{"mode":1}', encoding="ascii")
+        run([DT, "editor", "-i", original, "-j", conversion, "-o", mel])
 
 
 class RBSP:
@@ -214,8 +223,7 @@ def build(base_mkv,work,output):
     run([DT,"remove",source,"-o",bl])
     fps = Fraction(json.loads(run([PROBE,"-v","error","-select_streams","v:0","-show_entries",
                                       "stream=r_frame_rate","-of","json",bl]))["streams"][0]["r_frame_rate"])
-    run([DT,"extract-rpu",source,"-o",orig])
-    run([DT,"-m","1","extract-rpu",source,"-o",rpu])
+    extract_mel_rpu(source, orig, rpu)
     layout = picture_layout(bl)
     count = len(layout)
     summary = run([DT,"info",rpu,"-s"]).decode()

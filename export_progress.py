@@ -4,10 +4,10 @@ from collections import deque
 from dataclasses import dataclass
 import json
 import math
-import os
 from pathlib import Path
-import tempfile
 import time
+
+from atomic_json import write_json
 
 
 @dataclass(frozen=True)
@@ -156,27 +156,7 @@ class ProgressFile:
         }
 
     def write(self, state, now):
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent, delete=False) as stream:
-            tmp = Path(stream.name)
-            try:
-                json.dump(self.snapshot(state, now), stream, ensure_ascii=False)
-            except BaseException:
-                stream.close()
-                tmp.unlink(missing_ok=True)
-                raise
-        try:
-            attempts = 1 if state == "running" else 5
-            for attempt in range(attempts):
-                try:
-                    os.replace(tmp, self.path)
-                    break
-                except PermissionError:
-                    # Windows readers may briefly hold the previous snapshot open.
-                    if attempt + 1 == attempts:
-                        raise
-                    time.sleep(0.05 * (attempt + 1))
-        finally:
-            tmp.unlink(missing_ok=True)
+        write_json(self.path, self.snapshot(state, now), retry=state != "running")
 
     def update(self, percent, message, work, now):
         self.message = message

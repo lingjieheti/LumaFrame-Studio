@@ -50,7 +50,7 @@ class ProgressTests(unittest.TestCase):
             live.feed.stage("copy", 16, 32, "bytes")
             live.feed(48, "复制")
             self.assertEqual(current()["completed_units"], 16)
-            with patch("export_progress.os.replace", side_effect=PermissionError):
+            with patch("export_progress.write_json", side_effect=PermissionError):
                 live.feed(100, "校验")
             self.assertLess(current()["percent"], 100)
             self.assertIsNone(live.finish("completed", "成片已校验"))

@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 
+from atomic_json import write_json
 import engine
 import gpu_static
 from library_catalog import canonical_library_path
@@ -61,23 +62,6 @@ def _digest(path, cancel, progress, bounds):
             digest.update(block)
             stage(stream.tell(), size)
     return digest.hexdigest()
-
-
-def _write_json(path, data):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as out:
-        tmp = Path(out.name)
-        try:
-            json.dump(data, out, ensure_ascii=False)
-            out.flush()
-            os.fsync(out.fileno())
-        except BaseException:
-            out.close()
-            tmp.unlink(missing_ok=True)
-            raise
-    try:
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
 class _BaseProgress:
@@ -146,7 +130,7 @@ def _checkpoint(work, name, suffix, build, cancel, progress, bounds, *, picture_
                 identity = _identity(candidate)
                 os.rename(candidate, artifact)
                 digest = picture_digest(identity)
-            _write_json(receipt, {"identity": _identity(artifact), "sha256": digest, "proof": proof})
+            write_json(receipt, {"identity": _identity(artifact), "sha256": digest, "proof": proof}, durable=True)
     if name == "picture":
         proof = dict(proof, _gpu_picture_sha256=digest)
         if lease is not None:
@@ -171,7 +155,7 @@ def _render(source, dest, work, mode, progress, cancel, target, sdr_mapping, spe
     elif any(work.iterdir()):
         raise FileExistsError("恢复目录已包含其他文件。")
     else:
-        _write_json(owner, binding)
+        write_json(owner, binding, durable=True)
     def release_encoder():
         nonlocal picture_ready
         if picture_ready is not None:
