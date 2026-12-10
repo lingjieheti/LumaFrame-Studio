@@ -2,6 +2,7 @@ import errno
 import hashlib
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -105,6 +106,43 @@ class LibraryRunnerTests(unittest.TestCase):
         self.execute(render)
         self.assertEqual({r["title"]:r["state"] for r in self.rows()}, {"A":"review","B":"completed"})
         self.assertFalse(Path(a["destination"]).exists())
+
+    def test_locked_progress_does_not_interrupt_render_or_overwrite_completion(self):
+        item = self.item("A")
+        self.queue.enqueue([item])
+        job = self.rows()[0]["id"]
+
+        def render(src, dest, mode, progress, cancel, **options):
+            with self.queue._db() as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                old = writer.execute("SELECT progress FROM jobs WHERE id=?", (job,)).fetchone()[0]
+                progress.stage("frames", 10, 20, "frames")
+                progress(40, "编码画面")
+                self.assertEqual(writer.execute("SELECT progress FROM jobs WHERE id=?", (job,)).fetchone()[0], old)
+            # A completion sample passes the feed throttle even if it comes immediately.
+            progress.stage("frames", 20, 20, "frames")
+            progress(50, "编码画面")
+            self.assertEqual(self.rows()[0]["progress"]["completed_units"], 20)
+            return self.render(src, dest, mode, progress, cancel, **options)
+
+        self.execute(render)
+        self.assertTrue(self.queue.is_completed(item["source"], item["destination"]))
+        self.queue._try_progress(job, {"stage": "delayed"})
+        self.assertEqual(self.rows()[0]["progress"]["state"], "completed")
+
+    def test_progress_only_ignores_sqlite_contention_codes(self):
+        for code in (sqlite3.SQLITE_BUSY_SNAPSHOT, sqlite3.SQLITE_LOCKED_SHAREDCACHE):
+            error = sqlite3.OperationalError("extended lock result")
+            error.sqlite_errorcode = code
+            with self.subTest(code=code), patch.object(self.queue, "_db", side_effect=error) as connect:
+                self.assertFalse(self.queue._try_progress(1, {}))
+                self.assertLessEqual(connect.call_args.kwargs["timeout"], 0.05)
+        with self.queue._db() as db:
+            db.execute("CREATE TRIGGER bad_progress BEFORE UPDATE OF progress ON jobs "
+                       "BEGIN SELECT missing_progress_function(); END")
+        with self.assertRaises(sqlite3.OperationalError) as caught:
+            self.queue._try_progress(1, {})
+        self.assertEqual(caught.exception.sqlite_errorcode, sqlite3.SQLITE_ERROR)
 
     def test_failed_item_can_retry_with_same_checkpoint_directory(self):
         self.queue.enqueue([self.item("A")])

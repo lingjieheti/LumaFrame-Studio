@@ -7,7 +7,9 @@ import time
 
 
 _WINDOWS_SHARE_ERRORS = {5, 32, 33}
-_RETRY_DELAYS = (0.025, 0.05, 0.1, 0.2, 0.4)
+# A Windows reader can hold the previous snapshot open for seconds. Running
+# progress uses retry=False and tries again on the next update.
+_RETRY_DELAYS = (0.025, 0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 1.0, 1.0, 0.5)
 
 
 def write_json(path, document, *, durable=False, retry=True):

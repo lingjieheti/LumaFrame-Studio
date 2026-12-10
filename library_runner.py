@@ -86,8 +86,8 @@ class LibraryQueue:
             """)
 
     @contextmanager
-    def _db(self):
-        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+    def _db(self, *, timeout=10):
+        with closing(sqlite3.connect(self.path, timeout=timeout)) as db, db:
             db.row_factory = sqlite3.Row
             yield db
 
@@ -234,6 +234,19 @@ class LibraryQueue:
             db.execute("UPDATE jobs SET " + ",".join(k+"=?" for k in values) + " WHERE id=?",
                        (*values.values(), job_id))
 
+    def _try_progress(self, job_id, progress):
+        """Skip only a contended telemetry write. Receipts use the normal transaction."""
+        try:
+            with self._db(timeout=0.05) as db:
+                db.execute("UPDATE jobs SET progress=?,updated=? WHERE id=? AND state='running'",
+                           (_json(progress), time.time(), job_id))
+        except sqlite3.OperationalError as exc:
+            # SQLite's extended result codes retain the primary code in the low byte.
+            if getattr(exc, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                return False
+            raise
+        return True
+
 class Review(ValueError):
     """A source or destination requires a user decision."""
 
@@ -339,14 +352,15 @@ class _Progress:
         stage = (message, work.key if work else None)
         if stage == self.last_stage and now - self.last_write < 1:
             return
-        self.last_stage, self.last_write = stage, now
         rate, stage_eta, eta = self.tracker.estimates(now)
-        self.queue._set(self.job_id, progress=_json(dict(state="running", stage=message,
+        saved = self.queue._try_progress(self.job_id, dict(state="running", stage=message,
                         stage_key=work.key if work else None, percent=self.tracker.percent,
                         completed_units=work.done if work else None, total_units=work.total if work else None,
                         unit=work.unit if work else None, units_per_second=rate,
                         remaining_seconds=eta, stage_remaining_seconds=stage_eta,
-                        elapsed_seconds=int(now-self.start))))
+                        elapsed_seconds=int(now-self.start)))
+        if saved:
+            self.last_stage, self.last_write = stage, now
 
 
 def _workspace(queue, row, dest):
@@ -476,7 +490,7 @@ def _process(queue, row, planner, render, picture_ready):
                 or (not kept and not _same(dest,json.loads(row["output_id"] or "null")))):
             raise Review("已验收成片或片源的身份发生变化")
         picture_ready()
-        queue._set(row["id"],progress=_json(dict(state="running",stage="整理已验收成片的媒体资料")))
+        queue._try_progress(row["id"], dict(state="running", stage="整理已验收成片的媒体资料"))
         report["metadata"] = _metadata(item,kept=kept)
         queue._set(row["id"],state="kept" if kept else "completed",item=_json(item),result=_json(report),
                    progress=_json(dict(state="completed",stage=report["reason"] if kept else "已复核成片并整理媒体资料",percent=100)))
