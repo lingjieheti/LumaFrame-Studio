@@ -16,6 +16,7 @@ import threading
 import time
 
 from export_progress import ExportProgress, ProgressFeed
+from library_source import bind_source, file_identity as _id
 
 
 GiB = 1024 ** 3
@@ -24,11 +25,6 @@ GiB = 1024 ** 3
 def default_state_path():
     root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
     return root / "LumaFrame Studio" / "Library" / "queue.sqlite3"
-
-
-def _id(path):
-    st = Path(path).stat()
-    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
 
 
 def _same(path, identity):
@@ -501,7 +497,9 @@ def _process(queue, row, planner, render, picture_ready):
         raise Review("输出位置与其他片库条目冲突")
     if item.get("status") == "conflict":
         raise Review(item.get("reason") or "扫描发现冲突，请调整输出位置")
-    identity = _id(source)
+    source, identity = bind_source(item, source, capture_file=True)
+    if row["source_id"] and identity != json.loads(row["source_id"]):
+        raise Review("片源已变更，无法复用此前的工作目录")
     telemetry = _Progress(queue, row["id"])
     cancel = threading.Event()
     telemetry.feed(0,"检查片源与轨道")
@@ -523,8 +521,6 @@ def _process(queue, row, planner, render, picture_ready):
     staged = folder / f"verified-{attempt}.mkv"
     if staged.exists():
         raise Review("断点中有未登记的输出，需复核后再发布")
-    if row["source_id"] and identity != json.loads(row["source_id"]):
-        raise Review("片源已变更，无法复用此前的工作目录")
     queue._set(row["id"], source_id=_json(identity))
     source_hash = None
     if item.get("allow_source_cleanup") is True and item.get("cleanup_source_identity") == identity:

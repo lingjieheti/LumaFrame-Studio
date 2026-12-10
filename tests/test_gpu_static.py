@@ -10,8 +10,10 @@ from tempfile import TemporaryDirectory
 import unittest
 import threading
 from unittest.mock import patch
+import uuid
 
 import gpu_static
+import gpu_wait
 import light_native
 
 
@@ -44,6 +46,7 @@ class Runner:
 @unittest.skipUnless(os.name=="nt","Windows shared-read leases")
 class PublicGPU(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(gpu_wait, "MUTEX_NAME", "Local\\LumaFrame.Test." + uuid.uuid4().hex))
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
