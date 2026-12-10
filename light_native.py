@@ -10,11 +10,14 @@ LIBRARIES = ("avcodec-62.dll", "avformat-62.dll", "avfilter-11.dll", "avutil-60.
 def scan(encoded, canvas, rect, chroma, total, run, progress):
     """Return every frame's (peak, mean), or None to use the reference pipeline."""
     left, top, width, height = rect
-    if (tuple(canvas) != (3840, 2160) or width % 8 or chroma not in ("left", "topleft")
-            or Path(encoded).suffix.lower() != ".hevc" or not HELPER.is_file()
-            or not all((HELPER.parent / name).is_file() for name in LIBRARIES)):
-        return None
     import gpu_static
+    strict = gpu_static.required(run)
+    if (tuple(canvas) != (3840, 2160) or width % 8 or chroma not in ("left", "topleft")
+            or Path(encoded).suffix.lower() != ".hevc"
+            or not strict and (not HELPER.is_file() or not all((HELPER.parent / name).is_file() for name in LIBRARIES))):
+        if strict:
+            raise gpu_static.GpuLightRequired("逐帧 GPU 测光不支持该画布、色度或文件类型。")
+        return None
 
     def collect(helper, source, expected, report):
         rows = []
@@ -22,6 +25,8 @@ def scan(encoded, canvas, rect, chroma, total, run, progress):
         def accept(line):
             if gpu_static.storage_error(line):
                 raise OSError(5, line)
+            if strict and line == gpu_static.BUSY:
+                raise gpu_static.GpuBusy(line)
             frame, peak, mean = line.split()
             peak, mean = float(peak), float(mean)
             if not (int(frame) == len(rows) < expected and 0 <= peak <= 10000 and 0 <= mean <= peak + 1e-6):
@@ -35,6 +40,13 @@ def scan(encoded, canvas, rect, chroma, total, run, progress):
         run([helper, source, expected, left, top, width, height, chroma], accept, collect=False)
         if len(rows) != expected:
             raise ValueError("Missing decoded frames")
+        return rows
+
+    if strict:
+        rows = gpu_static.strict_scan(encoded, rect, chroma, total, run, progress, HELPER, LIBRARIES, collect)
+        run.light_backend = "nvdec_cuda"
+        if progress:
+            progress(total, total, "gpu_light")
         return rows
 
     rows = None

@@ -13,6 +13,42 @@ import tempfile
 
 REGIONS = {(0, 0, 3840, 2160), (480, 0, 2880, 2160)}
 _active_picture = ContextVar("gpu_static_active_picture", default=None)
+_active_policy = ContextVar("gpu_static_policy", default=None)
+_known_answers = set()
+BUSY = "LUMAFRAME_GPU_BUSY"
+
+
+class GpuLightRequired(ValueError):
+    """The required static scan failed qualification or needs a reference refinement."""
+
+
+class GpuBusy(RuntimeError):
+    """The verified helper explicitly yielded for foreground GPU work."""
+
+
+def required(run):
+    active = _active_policy.get()
+    if active is not None and active[0] is run:
+        return active[1]
+    policy = getattr(run, "gpu_light_required", None)
+    if type(policy) is bool:
+        return policy
+    if os.environ.get("LUMAFRAME_GPU_LIGHT", "").casefold() == "required":
+        return True
+    if getattr(run, "gpu_light_policy", False) is True:
+        from light_policy import gpu_only
+        return gpu_only()
+    return False
+
+
+@contextmanager
+def policy_for_scan(run):
+    strict = required(run)
+    token = _active_policy.set((run, strict))
+    try:
+        yield strict
+    finally:
+        _active_policy.reset(token)
 
 
 class ChangedPicture(RuntimeError):
@@ -122,11 +158,84 @@ def storage_error(exc):
                                                       "i/o error", "磁盘空间不足", "设备未就绪")))
 
 
-def eligible(encoded, rect, chroma, total, run):
+def eligible(encoded, rect, chroma, total, run, *, required_mode=False):
     proof = getattr(run, "gpu_picture", None)
-    return (os.name == "nt" and os.environ.get("LUMAFRAME_GPU_LIGHT") != "0" and total >= 8 and chroma == "topleft" and tuple(rect) in REGIONS
+    return (os.name == "nt" and (required_mode or os.environ.get("LUMAFRAME_GPU_LIGHT") != "0")
+            and total >= (1 if required_mode else 8) and chroma == "topleft" and tuple(rect) in REGIONS
             and isinstance(proof, tuple) and len(proof) == 2 and Path(encoded) == proof[0]
-            and re.fullmatch("[0-9a-f]{64}", proof[1] or "") is not None)
+            and isinstance(proof[1],str) and re.fullmatch("[0-9a-f]{64}", proof[1]) is not None)
+
+
+@contextmanager
+def _bundle(stock, libs, cancel, *, include_cpu):
+    gpu = stock.with_name("light_gpu.exe")
+    with ExitStack() as locks:
+        with read_lease(gpu.parent / "build.json") as manifest:
+            data = json.load(manifest)
+        signed = data["inputs"]["dll_sha256"]
+        if set(signed) != set(libs):
+            raise ValueError("测光器依赖清单不符")
+        files = [(gpu, data["gpu_sha256"])]
+        if include_cpu:
+            files.append((stock, data["exe_sha256"]))
+        files.extend((gpu.parent / name, signed[name]) for name in sorted(libs))
+        for file, checksum in files:
+            if digest(locks.enter_context(read_lease(file)), cancel) != checksum:
+                raise ValueError("测光器文件校验失败：" + file.name)
+        yield gpu, tuple(checksum for _, checksum in files)
+
+
+def _probe(run, gpu, option, expected):
+    try:
+        answer = run([gpu, option]).strip()
+    except RuntimeError as exc:
+        if option == "--check-gpu" and BUSY in str(exc).splitlines():
+            raise GpuBusy(BUSY) from exc
+        raise
+    if answer != expected:
+        raise GpuLightRequired("显卡、驱动或测光器版本未通过核验：" + option)
+
+
+def strict_scan(encoded, rect, chroma, total, run, progress, stock, libs, collect):
+    import gpu_wait
+    import light_reference
+    if not eligible(encoded, rect, chroma, total, run, required_mode=True):
+        raise GpuLightRequired("仅显卡测光需要已验收的 UHD HEVC、topleft 色度和受支持的有效画幅。")
+    cancel = getattr(run, "cancel", None)
+    waiting = (lambda: progress(0, total, "gpu_light_wait")) if progress else None
+    reporting = (lambda n, count, phase: progress(n, count, "gpu_light")) if progress else None
+    try:
+        with (_bundle(stock, libs, cancel, include_cpu=False) as (gpu, toolchain), ExitStack() as picture):
+            _probe(run, gpu, "--check-gpu-device", "cuda-static-light-qualified-v1")
+            picture.enter_context(verified_picture(encoded, run.gpu_picture[1], cancel,
+                                                  getattr(run, "gpu_picture_lease", None)))
+            key = (toolchain, tuple(rect), light_reference.SHA256)
+            while True:
+                try:
+                    with gpu_wait.measurement_turn(total, cancel, try_only=True) as acquired:
+                        if acquired:
+                            _probe(run, gpu, "--check-gpu", "cuda-static-light")
+                            if key not in _known_answers:
+                                with tempfile.TemporaryDirectory(prefix=".light-gpu-", dir=Path(encoded).parent) as tmp:
+                                    sample = Path(tmp) / "reference.hevc"
+                                    sample.write_bytes(light_reference.stream())
+                                    reference = collect(gpu, sample, 8, None)
+                                if reference != light_reference.EXPECTED[tuple(rect)]:
+                                    raise GpuLightRequired("GPU 测光自检与该画幅的已核验参考值不符。")
+                                _known_answers.add(key)
+                            rows = collect(gpu, encoded, total, reporting)
+                            if len(rows) != total:
+                                raise GpuLightRequired("GPU 测光帧数不符。")
+                            return rows
+                except GpuBusy:
+                    pass  # Discard partial rows. The next collection begins at frame zero.
+                gpu_wait.wait_for_capacity(cancel, waiting)
+    except (ChangedPicture, GpuLightRequired, InterruptedError):
+        raise
+    except (OSError, RuntimeError, ValueError, OverflowError, KeyError, TypeError) as exc:
+        if storage_error(exc):
+            raise
+        raise GpuLightRequired("无法完成仅显卡逐帧测光：" + str(exc)) from exc
 
 
 def calibrated(encoded, rect, chroma, total, run, progress, stock, libs, collect):
@@ -139,18 +248,7 @@ def calibrated(encoded, rect, chroma, total, run, progress, stock, libs, collect
     cancel = getattr(run, "cancel", None)
     try:
         with ExitStack() as locks:
-            # The installer supplies the helper manifest with the application.
-            with read_lease(gpu.parent / "build.json") as manifest:
-                data = json.load(manifest)
-            signed = data["inputs"]["dll_sha256"]
-            if set(signed) != set(libs):
-                return None
-            for file, checksum in [(gpu, data["gpu_sha256"]), (stock, data["exe_sha256"])]:
-                if digest(locks.enter_context(read_lease(file)), cancel) != checksum:
-                    return None
-            for name in libs:
-                if digest(locks.enter_context(read_lease(gpu.parent / name)), cancel) != signed[name]:
-                    return None
+            locks.enter_context(_bundle(stock, libs, cancel, include_cpu=True))
             if run([gpu, "--check-gpu"]).strip() != "cuda-static-light":
                 return None
             locks.enter_context(verified_picture(encoded, run.gpu_picture[1], cancel,

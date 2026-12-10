@@ -11,10 +11,17 @@ static int (WINAPI *dec)(CuObj,unsigned*,unsigned*);
 static double next_poll;
 static int hot_count;
 
+static void temporarily_busy(void){
+    fputs("LUMAFRAME_GPU_BUSY\n",stderr);
+    fflush(stderr);
+    exit(75);
+}
+
 static void take_slot(void){
     HANDLE slot=CreateMutexW(NULL,FALSE,L"Local\\LumaFrameStudio.StaticLight.1");
     MUST(slot);
     DWORD state=WaitForSingleObject(slot,0);
+    if(state==WAIT_TIMEOUT)temporarily_busy();
     MUST(state==WAIT_OBJECT_0 || state==WAIT_ABANDONED);
     if(GetPriorityClass(GetCurrentProcess())!=IDLE_PRIORITY_CLASS)
         MUST(SetPriorityClass(GetCurrentProcess(),BELOW_NORMAL_PRIORITY_CLASS));
@@ -24,8 +31,9 @@ static void take_slot(void){
 static int capacity(int starting){
     Utilization utilization={0}; Memory memory={0};
     unsigned encoder=0,decoder=0,period=0;
-    if(rates(telemetry_device,&utilization) || meminfo(telemetry_device,&memory) ||
-       enc(telemetry_device,&encoder,&period) || dec(telemetry_device,&decoder,&period))return 0;
+    MUST(!rates(telemetry_device,&utilization) && !meminfo(telemetry_device,&memory) &&
+         !enc(telemetry_device,&encoder,&period) && !dec(telemetry_device,&decoder,&period));
+    MUST(memory.total>=3328ULL*1024*1024 && memory.free<=memory.total);
     return utilization.gpu<(starting?65:94) && utilization.memory<(starting?70:93) &&
            encoder<(starting?75:92) && decoder<(starting?65:95) &&
            memory.free>=(unsigned long long)(starting?3328:2048)*1024*1024;
@@ -35,10 +43,10 @@ static void guard_load(void){
     if(!telemetry_device || now()<next_poll)return;
     next_poll=now()+5.;
     hot_count=capacity(0)?0:hot_count+1;
-    MUST(hot_count<3);
+    if(hot_count>=3)temporarily_busy();
 }
 
-static void qualify_device(HMODULE driver,int device){
+static void recognize_device(HMODULE driver,int device){
     unsigned int a,b,c,d;__cpuid(0,a,b,c,d);
     MUST(b==0x68747541u && d==0x69746e65u && c==0x444d4163u);
     __cpuid(1,a,b,c,d);
@@ -67,6 +75,19 @@ static void qualify_device(HMODULE driver,int device){
     char ver[96]={0};unsigned count=0;
     MUST(init && version && count_nv && by_index && enc && dec && rates && meminfo && init()==0 &&
          version(ver,sizeof(ver))==0 && !strcmp(ver,"621.47") && count_nv(&count)==0 && count==1 &&
-         by_index(0,&telemetry_device)==0 && capacity(1));
+         by_index(0,&telemetry_device)==0);
+}
+
+static void qualify_device(HMODULE driver,int device){
+    recognize_device(driver,device);
+    if(!capacity(1))temporarily_busy();
     next_poll=now()+5.;
+}
+
+static void probe_device(void){
+    HMODULE driver=LoadLibraryExW(L"nvcuda.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    int device=0;
+    MUST(driver);LOAD(cuInit);LOAD(cuDeviceGet);
+    CU(cuInit(0));CU(cuDeviceGet(&device,0));recognize_device(driver,device);
+    (void)capacity(1); /* Require working telemetry and enough total VRAM, not idle engines. */
 }

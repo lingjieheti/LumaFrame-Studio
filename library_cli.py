@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
+import light_policy
 from library_catalog import scan_library
 from library_runner import LibraryQueue, default_state_path, start_background
 
@@ -25,7 +26,19 @@ def main(argv):
     commands.add_parser("pause", help="Finish active work before pausing")
     commands.add_parser("resume", help="Start or resume the background worker")
     commands.add_parser("retry", help="Requeue failed items for another attempt")
+    policy_help = "Show or set per-frame light measurement for library Dolby Vision authoring"
+    policy = commands.add_parser("light-policy", help=policy_help, description=policy_help)
+    policy.add_argument("mode", nargs="?", choices=light_policy.MODES,
+                        help="Save the current user's policy across restarts")
     opts = parser.parse_args(argv)
+    if opts.command == "light-policy":
+        try:
+            if opts.mode is not None:
+                light_policy.set_mode(opts.mode)
+            print(json.dumps({"mode": light_policy.get_mode()}))
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"{exc}\n")
+        return 0
     queue = LibraryQueue(opts.state)
     if opts.command == "add":
         kwargs = {"organize_folders": True} if opts.organize_folders else {}

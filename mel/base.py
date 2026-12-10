@@ -1,6 +1,7 @@
 """Create and verify the full 4K PQ base using a fixed closed GOP."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from fractions import Fraction
 import json
 import os
@@ -15,6 +16,7 @@ from copy import deepcopy
 import ai
 import dovi
 import engine
+import gpu_static
 import hdr
 import hdr10
 import rtx_backend
@@ -211,6 +213,7 @@ def subtitle_mux_runner(original, runner):
 def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
     sourcesig=(source.stat().st_size, source.stat().st_mtime_ns)
     runner=engine._Runner(cancel)
+    runner.gpu_light_policy = True
     data=engine._probe(source,runner)
     video=engine._video(data)
     original=engine._mkv_inventory(source,runner)
@@ -269,16 +272,39 @@ def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
             note=prepared_rpu(picture_src,picture_v,aw,ah,offsets,scratch,rpu,runner)
         else:
             if kind=="sdr" or not cll or (aw,ah)!=(video["width"],video["height"]):
+                runner.gpu_light_required = gpu_static.required(runner)
                 light=engine._Stage(progress,"light","测量有效画面峰值和平均亮度","frames",37,59)
                 refine=engine._Stage(progress,"light_refine","复核亮度边界帧","frames",59,60)
-                wait_gpu=engine._Stage(progress,"gpu_light_wait","等待上一项显卡测光完成","frames",37,37)
-                light_stages={"light":light,"light_refine":refine,"gpu_light_wait":wait_gpu}
-                light(0,n)
-                if raw == encoded_picture and recorded.get("_gpu_picture_sha256"):
-                    runner.gpu_picture = (encoded_picture, recorded["_gpu_picture_sha256"])
-                    runner.gpu_picture_lease = recorded.get("_gpu_picture_lease")
-                levels=measure_content_light(raw,CANVAS,offsets,n,scratch,runner,
-                     progress=lambda i,total,key:light_stages.get(key,light)(i,total))
+                gpu_labels={"gpu_light": ("GPU 逐帧测光", 59),
+                            "gpu_light_wait": ("等待显卡测光资源", 37)}
+                gpu_stage = None
+
+                def report_light(done, total, key):
+                    nonlocal gpu_stage
+                    if key in gpu_labels:
+                        if gpu_stage is None or gpu_stage.key != key:
+                            label, end = gpu_labels[key]
+                            gpu_stage = engine._Stage(progress, key, label, "frames", 37, end)
+                        gpu_stage(done, total)
+                    else:
+                        (refine if key == "light_refine" else light)(done, total)
+
+                with ExitStack() as locks:
+                    if raw == encoded_picture and recorded.get("_gpu_picture_sha256"):
+                        runner.gpu_picture = (encoded_picture, recorded["_gpu_picture_sha256"])
+                        runner.gpu_picture_lease = recorded.get("_gpu_picture_lease")
+                    elif raw != encoded_picture and runner.gpu_light_required and os.name == "nt":
+                        stat = raw.stat()
+                        identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                        check = engine._Stage(progress, "checkpoint_hevc", "校验重建的 HDR10+ 画面", "bytes", 37, 37)
+                        check(0, stat.st_size)
+                        lease = locks.enter_context(gpu_static.checkpoint_lease(
+                            raw, identity, cancel, lambda done: check(done, stat.st_size)))
+                        runner.gpu_picture = (raw, lease.sha256)
+                        runner.gpu_picture_lease = lease
+                    if not runner.gpu_light_required:
+                        light(0,n)
+                    levels=measure_content_light(raw,CANVAS,offsets,n,scratch,runner,progress=report_light)
                 measured=scratch/"light.hevc"
                 hdr10.write_content_light(raw,measured,levels)
                 if raw != encoded_picture:

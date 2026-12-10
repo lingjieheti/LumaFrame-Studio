@@ -100,6 +100,9 @@ int wmain(int argc,wchar_t **argv){
     }
     if (argc==2 && wcscmp(argv[1],L"--check-cpu")==0) return 0;
     background_gpu();
+    if(argc==2 && !wcscmp(argv[1],L"--check-gpu-device")){
+        probe_device();puts("cuda-static-light-qualified-v1");return 0;
+    }
     take_slot();
     if(argc==2 && !wcscmp(argv[1],L"--check-gpu")){
         w=8;h=1;gpu_init(32);

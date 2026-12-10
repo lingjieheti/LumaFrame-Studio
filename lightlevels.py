@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 import dovi
+import gpu_static
 import light_native
 from neural import filter_path
 
@@ -75,8 +76,11 @@ def measure_content_light(encoded, canvas, offsets, expected_frames, workdir, ru
     pixels = active_w * active_h
     if audit is not None:
         audit.update(backend="reference", frames=expected_frames)
-    rows = light_native.scan(encoded, canvas, (left, top, active_w, active_h), chroma[location],
-                             expected_frames, run, progress)
+    with gpu_static.policy_for_scan(run) as strict:
+        rows = light_native.scan(encoded, canvas, (left, top, active_w, active_h), chroma[location],
+                                 expected_frames, run, progress)
+    if strict and rows is None:
+        raise gpu_static.GpuLightRequired("GPU 未返回可核验的逐帧测光结果。")
     selected = None
     if rows is not None:
         peak = max(row[0] for row in rows)
@@ -86,8 +90,10 @@ def measure_content_light(encoded, canvas, offsets, expected_frames, workdir, ru
         # window for differences in interpolation and summation order.
         if not any(0 < x < 10000 and abs(x - round(x)) <= 0.025 for x in (peak, mean)):
             if audit is not None:
-                audit.update(backend="native")
+                audit.update(backend="nvdec_cuda" if strict else "native")
             return math.ceil(peak), max(int(peak > 0), math.ceil(mean))
+        if strict:
+            raise gpu_static.GpuLightRequired("测光值接近整数边界，当前 GPU 路径无法完成所需精确复核。")
         selected = light_native.candidates(rows, peak, mean)
     to_rgb = (
         f"zscale=filter=spline36:chromalin={chroma[location]}:min=2020_ncl:rin=limited:m=gbr:r=full:"

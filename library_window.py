@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from export_progress import Work, byte_text, clock_text, rate_text, work_text
 from glass import ASSETS
+import light_policy
 from library_catalog import scan_library
 from library_runner import LibraryQueue, default_state_path, start_background
 
@@ -146,6 +147,13 @@ class LibraryWindow(QDialog):
         cleanup_label = self.label("本批次原片")
         cleanup_label.setBuddy(self.cleanup_mode)
         form.addRow(cleanup_label, self.cleanup_mode)
+        self.light_mode = QComboBox()
+        for mode in light_policy.MODES:
+            self.light_mode.addItem("", mode)
+        light_label = self.label("片库杜比视界逐帧测光")
+        light_label.setBuddy(self.light_mode)
+        form.addRow(light_label, self.light_mode)
+        self.light_mode.activated.connect(self.save_light_mode)
         self.login = QCheckBox()
         self.captions.append((self.login, "Windows 登录后续跑"))
         switches = QHBoxLayout()
@@ -211,6 +219,7 @@ class LibraryWindow(QDialog):
         self.timer.setInterval(1500)
         self.timer.timeout.connect(self.refresh)
         self.set_language(words)
+        self.read_light_mode()
         available = self.screen().availableGeometry()
         self.resize(min(890, available.width() - 16), min(630, available.height() - 48))
 
@@ -293,6 +302,9 @@ class LibraryWindow(QDialog):
         for index, name in enumerate(("保留原片", "仅允许手动清理", "转制验收后自动清理本批次原片")):
             self.cleanup_mode.setItemText(index, words.text(name))
         self.cleanup_mode.setToolTip(words.text("所选方式仅适用于本次扫描新加入的项目。"))
+        for index, name in enumerate(("自动选择", "仅 GPU")):
+            self.light_mode.setItemText(index, words.text(name))
+        self.light_mode.setToolTip(words.text("用于片库中生成杜比视界的逐帧亮度测量。设置会保留到下次启动。"))
         self.login.setToolTip(words.text("当前用户登录 Windows 后处理待办项目。手动暂停的队列保持暂停。"))
         self.live_action.setToolTip(words.text("适用于已确认是真人影片的批次。引擎逐片检查 SDR 片源是否适用。"))
         self.organize_folders.setToolTip(words.text("从独立作品目录的本地 NFO 读取片名和年份，用于命名输出目录。"))
@@ -308,6 +320,7 @@ class LibraryWindow(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.read_light_mode()
         self.refresh()
         self.timer.start()
 
@@ -362,6 +375,22 @@ class LibraryWindow(QDialog):
                 pass  # The application closed during the scan.
 
         QThreadPool.globalInstance().start(gather)
+
+    def read_light_mode(self):
+        try:
+            self.light_mode.setCurrentIndex(self.light_mode.findData(light_policy.get_mode()))
+        except (OSError, ValueError) as exc:
+            self.light_mode.setCurrentIndex(-1)
+            self.set_notice(str(exc))
+
+    def save_light_mode(self, index):
+        try:
+            light_policy.set_mode(self.light_mode.itemData(index))
+        except (OSError, ValueError) as exc:
+            self.read_light_mode()
+            self.set_notice(str(exc))
+        else:
+            self.set_notice()
 
     def toggle_login(self, enabled):
         try:
