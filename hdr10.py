@@ -1,6 +1,5 @@
 """Read and write mastering and content-light SEI in Annex B HDR10 streams."""
 
-import re
 import struct
 from pathlib import Path
 
@@ -52,7 +51,7 @@ def _make_sei(header, messages):
 
 def _units(reader, cancel, on_bytes=None):
     """Yield exact Annex B delimiters and NAL bytes without buffering the file."""
-    boundary = re.compile(b"\x00\x00\x00?\x01")
+    marker = b"\x00\x00\x01"
     pending = bytearray()
     start = None
     search = 0
@@ -61,20 +60,26 @@ def _units(reader, cancel, on_bytes=None):
             raise InterruptedError("任务已取消。")
         pending.extend(chunk)
         end = 0
-        for mark in boundary.finditer(pending, search):
+        while (at := pending.find(marker, search)) >= 0:
+            # Both Annex B prefixes end in the same three bytes. Only the
+            # immediately preceding zero belongs to a four-byte prefix.
+            begin = at - 1 if at > end and not pending[at - 1] else at
+            search = at + 3
             if start is None:
-                if any(pending[:mark.start()]):
+                if any(pending[:begin]):
                     raise ValueError("无效的 Annex B 起始码。")
-                start = bytes(pending[:mark.end()])
+                start = bytes(pending[:search])
             else:
-                yield start, bytes(pending[end:mark.start()])
-                start = mark.group()
-            end = mark.end()
+                # Materialize the payload once, without an intermediate
+                # bytearray copy or retaining a view across a resize.
+                yield start, bytes(memoryview(pending)[end:begin])
+                start = marker if begin == at else b"\x00\x00\x00\x01"
+            end = search
         if end:
             del pending[:end]
         if len(pending) > 128 * 1024 * 1024:
             raise ValueError("HEVC 数据缺少有效的 NAL 边界。")
-        search = max(0, len(pending) - 3)
+        search = max(0, len(pending) - 2)
         if on_bytes is not None:
             on_bytes(reader.tell())
     if start is not None:

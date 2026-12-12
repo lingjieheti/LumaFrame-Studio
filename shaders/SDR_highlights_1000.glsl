@@ -4,12 +4,26 @@
 
 // MAIN gets normalized SDR R'G'B' after the source Y'CbCr matrix and range
 // are decoded. The host marks the output of this custom hook as BT.2020/PQ.
+// Round just once at the final NVIDIA Vulkan intermediate. Keep cinema
+// branches in full shader precision until their mix is complete.
+vec3 lf_pq_output(vec3 pq)
+{
+    return vec3(unpackHalf2x16(packHalf2x16(pq.rg)), unpackHalf2x16(packHalf2x16(pq.bb)).x);
+}
+
 vec3 nits_to_pq(vec3 v)
 {
     const float m1 = 2610.0 / 16384.0, m2 = 2523.0 / 32.0;
-    const float c1 = 3424.0 / 4096.0, c2 = 2413.0 / 128.0, c3 = 2392.0 / 128.0;
+    const float c1 = 3424.0 / 4096.0, c3 = 2392.0 / 128.0;
     vec3 t = pow(clamp(v / 10000.0, 0.0, 1.0), vec3(m1));
-    return pow((c1 + c2*t) / (1.0 + c3*t), vec3(m2));
+    // BT.2100 Table 4: c2 - c3 == 1 - c1. Evaluate the small distance
+    // from unity before raising to m2 to reduce floating-point reversals.
+    vec3 pq = pow(1.0 - (1.0 - c1) * (1.0 - t) / (1.0 + c3*t), vec3(m2));
+#ifdef LF_CINEMA_BLEND
+    return pq;
+#else
+    return lf_pq_output(pq);
+#endif
 }
 
 vec4 hook()

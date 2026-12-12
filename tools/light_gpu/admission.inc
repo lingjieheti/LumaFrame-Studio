@@ -9,7 +9,6 @@ static int (WINAPI *meminfo)(CuObj,Memory*);
 static int (WINAPI *enc)(CuObj,unsigned*,unsigned*);
 static int (WINAPI *dec)(CuObj,unsigned*,unsigned*);
 static double next_poll;
-static int hot_count;
 
 static void temporarily_busy(void){
     fputs("LUMAFRAME_GPU_BUSY\n",stderr);
@@ -39,11 +38,16 @@ static int capacity(int starting){
            memory.free>=(unsigned long long)(starting?3328:2048)*1024*1024;
 }
 
+#include "load_pause.h"
+static void wait_for_sample(void){Sleep(5000);}
+
 static void guard_load(void){
     if(!telemetry_device || now()<next_poll)return;
+    /* Keep this decoded frame and reducer state alive while yielding to the
+       desktop. No decode or kernel submission during either wait. A sustained
+       overload still relinquishes the device on the third high reading. */
+    if(!load_recovers(capacity,wait_for_sample))temporarily_busy();
     next_poll=now()+5.;
-    hot_count=capacity(0)?0:hot_count+1;
-    if(hot_count>=3)temporarily_busy();
 }
 
 static void recognize_device(HMODULE driver,int device){

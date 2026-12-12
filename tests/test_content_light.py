@@ -64,6 +64,20 @@ class ContentLight(unittest.TestCase):
                 stream = b"\x00\x00\x00\x01" + first + code + b"\x26\x01\x80"
                 self.assertEqual(b"".join(a+b for a,b in hdr10._units(io.BytesIO(stream),None)), stream)
 
+    def test_exact_prefix_ownership_for_every_short_read(self):
+        class ShortRead(io.BytesIO):
+            def read(self, n):
+                return super().read(min(n, limit))
+        three, four = b"\0\0\1", b"\0\0\0\1"
+        units = [(b"\0\0" + four, b"\x26\x01\x80"), (three, b"\x02\x01\0\0\3\1"),
+                 (four, b"\x02\x01\x80\0\0"), (four, b"\x02\x01\x80"), (three, b"")]
+        data = b"".join(a+b for a,b in units)
+        for limit in range(1, len(data) + 1):
+            with self.subTest(limit=limit):
+                self.assertEqual(list(hdr10._units(ShortRead(data), None)), units)
+        with self.assertRaises(ValueError):
+            list(hdr10._units(io.BytesIO(b"\x05" + four + b"\x26\x01\x80"), None))
+
     @unittest.skipUnless(os.environ.get("LUMAFRAME_TEST_HDR10_LIGHT") == "1", "requires bundled FFmpeg")
     def test_decode_measure_replace_and_recheck_every_frame(self):
         width, height = 130, 74

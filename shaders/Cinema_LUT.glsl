@@ -78,7 +78,7 @@ vec4 hook()
     int shot = lf_shot_index();
     float amount = lf_parameters(shot, 0).a;
     if (amount == 0.0)
-        return base;
+        return vec4(lf_pq_output(base.rgb), base.a);
     vec3 x = clamp(HOOKED_tex(HOOKED_pos).rgb, 0.0, 1.0);
     float brightness = dot(x, vec3(0.2126, 0.7152, 0.0722));
     amount *= smoothstep(0.0, 0.02, brightness) * (0.35 + 0.65 * smoothstep(0.04, 0.35, brightness));
@@ -100,5 +100,6 @@ vec4 hook()
         vec3 coord = lf_power_coordinate(x, 2.2 - 0.8 * means);
         pq += dark * lf_branch(2, coord, lf_parameters(shot, 4), fifth.b);
     }
-    return vec4(mix(base.rgb, lf_display_shoulder(clamp(pq, 0.0, 1.0)), amount), base.a);
+    vec3 result = mix(base.rgb, lf_display_shoulder(clamp(pq, 0.0, 1.0)), amount);
+    return vec4(lf_pq_output(result), base.a);
 }

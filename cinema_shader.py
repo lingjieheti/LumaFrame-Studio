@@ -123,7 +123,7 @@ def write_cinema_shader(folder, basis_path, records, *, neural=False, cancel=Non
     code = (ROOT / "shaders" / "Cinema_LUT.glsl").read_text(encoding="utf-8")
     # Reuse the normal 1.6.1 PQ transform as the fallback, including its real
     # super-white shoulder. Both modes read from the same SDR texel on this pass.
-    base_section = "#define hook lf_scene_hook\n" + base_hook + "\n#undef hook"
+    base_section = "#define LF_CINEMA_BLEND\n#define hook lf_scene_hook\n" + base_hook + "\n#undef hook"
     shader = Path(folder) / "cinema_grade.glsl"
     shader.write_text(upscale + basis + frame_table + shot_table + header +
                       "\n//!BIND LF_FRAME_INDEX\n//!BIND LF_COEFFICIENTS\n//!BIND LF_BASES\n\n" +

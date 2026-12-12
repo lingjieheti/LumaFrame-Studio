@@ -226,29 +226,34 @@ class LibraryRunnerTests(unittest.TestCase):
                 max_active = max(max_active, simultaneous)
                 max_picture = max(max_picture, encoding)
                 started.append(name)
-            if name == "A":
-                self.assertFalse(second_started.wait(.15))
-            if name == "B":
-                self.assertTrue(tail_started.is_set())
-                self.assertEqual(sum(row["state"] == "running" for row in self.rows()), 2)
-                second_started.set()
-            with mutex:
-                encoding -= 1
-            if name == "A":
-                tail_started.set()
-            options["picture_ready"]()
-            options["picture_ready"]()  # duplicate notification cannot release the next job's gate
-            if name == "A":
-                self.assertTrue(second_started.wait(3))
             try:
+                try:
+                    if name == "A":
+                        self.assertFalse(second_started.wait(.15))
+                    if name == "B":
+                        self.assertTrue(tail_started.is_set())
+                        self.assertEqual(sum(row["state"] == "running" for row in self.rows()), 2)
+                        second_started.set()
+                finally:
+                    with mutex:
+                        encoding -= 1
+                if name == "A":
+                    tail_started.set()
+                options["picture_ready"]()
+                options["picture_ready"]()  # duplicate notification cannot release the next job's gate
+                if name == "A":
+                    self.assertTrue(second_started.wait(3), "B did not enter the picture stage after release")
                 return self.render(src, destination, *args, **options)
             finally:
                 with mutex:
                     simultaneous -= 1
         self.execute(render)
+        # _run_one records worker exceptions in SQLite. Surface that original
+        # exception before checking counters, even under a slow or locked DB.
+        rows = self.rows()
+        self.assertEqual([(r["title"],r["state"],r["error"]) for r in rows if r["state"] != "completed"], [])
         self.assertEqual((max_active,max_picture),(2,1))
         self.assertEqual(started,list("ABCD"))
-        self.assertTrue(all(r["state"] == "completed" for r in self.rows()))
 
     def test_pipeline_disk_pause_drains_inflight_and_can_resume(self):
         self.queue.enqueue([self.item(key) for key in "ABC"])

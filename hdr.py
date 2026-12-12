@@ -114,6 +114,27 @@ def _scene(start, length, minimum, maximum, total):
     }
 
 
+def _dark_step(i, differences, means):
+    """Accept a low-contrast edit only between two stable, dark plateaus."""
+    # The three-frame median removes single flashes. Check six frames on
+    # each side as well, to reject a return to the earlier exposure or a
+    # continuing fade. Reuse the existing measurements without a new decode.
+    if i < 6 or i + 6 > len(means):
+        return False
+    if max(means[i - 1], means[i]) > 0.22 * 65535:
+        return False
+    change = differences[i]
+    if max(max(differences[i - 5:i]), max(differences[i + 1:i + 6])) * 6 > change:
+        return False
+    before = means[i - 6:i]
+    after = means[i:i + 6]
+    a, b = sum(before) / 6, sum(after) / 6
+    step = abs(a - b)
+    if step < max(0.015 * 65535, 0.10 * max(a, b)):
+        return False
+    return max(max(before) - min(before), max(after) - min(after)) <= step * 0.20
+
+
 def _shot_starts(marks, levels, *, cancel=None):
     """Keep scdet hard cuts and recover isolated weaker changes in shot brightness."""
     means = memoryview(levels)[2::3]
@@ -138,7 +159,11 @@ def _shot_starts(marks, levels, *, cancel=None):
         if i % 1024 == 0 and cancel is not None and cancel.is_set():
             raise InterruptedError("任务已取消。")
         change = differences[i]
-        if change < 4 or i in cuts:
+        if change < 1.5 or i in cuts:
+            continue
+        if change < 4:
+            if _dark_step(i, differences, means):
+                cuts.add(i)
             continue
         # Compare with motion before AND after the edit. A second reverse
         # transition up to three frames later should not promote a brief flash.
@@ -150,7 +175,7 @@ def _shot_starts(marks, levels, *, cancel=None):
         # pattern may change RGB differences sharply while leaving L1 stable.
         mean_before = (means[i - 2] + means[i - 1]) * 0.5
         mean_after = (means[i] + means[i + 1]) * 0.5
-        if abs(mean_after - mean_before) >= 0.02 * 65535:
+        if abs(mean_after - mean_before) >= 0.02 * 65535 or _dark_step(i, differences, means):
             cuts.add(i)
     return sorted(cuts)
 
