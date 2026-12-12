@@ -20,6 +20,7 @@ import engine
 import profile7
 from .matroska import lift
 from ai import app_dir
+from media_io import file_sha256
 
 MKVTOOLS = app_dir() / "bin/mkvtoolnix"
 
@@ -30,8 +31,7 @@ def require(ok, detail):
 
 
 def sha(path):
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+    return file_sha256(path)
 
 
 def timeline(movie, video_index, indexes):

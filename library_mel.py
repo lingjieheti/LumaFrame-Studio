@@ -1,5 +1,4 @@
 """Resume verified stages of a 4K dual-layer Profile 7 MEL export."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +10,7 @@ import tempfile
 from atomic_json import write_json
 import engine
 import gpu_static
+from media_io import file_sha256
 from library_catalog import canonical_library_path
 from mel import base, layers, mux
 from mel.dynamic_hdr import verify_final_hdr10plus
@@ -55,13 +55,8 @@ def _identity(path):
 def _digest(path, cancel, progress, bounds):
     size = path.stat().st_size
     stage = engine._Stage(progress, "checkpoint_" + path.suffix[1:], "校验阶段文件", "bytes", *bounds)
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        while block := stream.read(4 * 1024 * 1024):
-            engine._check_cancel(cancel)
-            digest.update(block)
-            stage(stream.tell(), size)
-    return digest.hexdigest()
+    return file_sha256(path, check=lambda: engine._check_cancel(cancel),
+                       on_bytes=lambda done: stage(done, size))
 
 
 class _BaseProgress:

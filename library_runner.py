@@ -4,7 +4,6 @@ from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import errno
-import hashlib
 import json
 import os
 import shutil
@@ -16,6 +15,7 @@ import threading
 import time
 
 from export_progress import ExportProgress, ProgressFeed
+from media_io import stream_sha256
 from library_source import bind_source, file_identity as _id
 
 
@@ -398,15 +398,10 @@ def _metadata(item, *, kept=False):
 
 
 def _hash_file(stream, size, progress=None):
-    digest = hashlib.sha256()
-    done = 0
-    while chunk := stream.read(4 * 1024 * 1024):
-        digest.update(chunk)
-        done += len(chunk)
-        if progress is not None:
-            progress.stage("cleanup_source_hash",done,size,"bytes")
-            progress(0,"核验本次允许清理的片源 SHA-256")
-    return digest.hexdigest()
+    def notify(done):
+        progress.stage("cleanup_source_hash",done,size,"bytes")
+        progress(0,"核验本次允许清理的片源 SHA-256")
+    return stream_sha256(stream, on_bytes=notify if progress is not None else None)
 
 
 def _finish(queue, row, folder, staged, source_identity, output_identity, result):

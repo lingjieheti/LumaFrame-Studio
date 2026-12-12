@@ -294,6 +294,48 @@ def prepare(
     return base, el, rpu, layer, frames
 
 
+_MAX_SIGNATURE_PENDING = 128 * 1024 * 1024
+
+
+def _signature_units(source, cancel, size, progress):
+    """View NALs in place within a chunk. Only spanning units need a buffer."""
+    marker = b"\x00\x00\x01"
+    pending = bytearray()
+    read = 0
+    while chunk := source.read(2 * 1024 * 1024):
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("任务已取消。")
+        start = 0
+        # Either of the last two bytes can start a delimiter across the seam.
+        # Any extra zero in a four-byte prefix is also trimmed by signature().
+        if pending.endswith(b"\0\0") and chunk.startswith(b"\1"):
+            start = 1
+        elif pending.endswith(b"\0") and chunk.startswith(b"\0\1"):
+            start = 2
+        if start:
+            del pending[start - len(marker):]
+            yield pending
+            pending = bytearray()
+        view = memoryview(chunk)
+        while (pos := chunk.find(marker, start)) >= 0:
+            end = pos - 1 if pos > start and not chunk[pos - 1] else pos
+            if pending:
+                pending.extend(view[start:end])
+                yield pending
+                pending = bytearray()
+            else:
+                yield view[start:end]
+            start = pos + len(marker)
+        pending.extend(view[start:])
+        if len(pending) > _MAX_SIGNATURE_PENDING:
+            raise ValueError("双层 HEVC 数据缺少有效的 NAL 边界。")
+        if progress is not None:
+            read += len(chunk)
+            if read < size:
+                progress(read, size)
+    yield pending
+
+
 def signature(path, cancel, *, ignore_rpu=False, inspect_unit=None, progress=None):
     """Fingerprint coded pictures/SEI in order, and unique decoder parameter sets.
 
@@ -304,28 +346,14 @@ def signature(path, cancel, *, ignore_rpu=False, inspect_unit=None, progress=Non
     size = Path(path).stat().st_size if progress is not None else None
 
     def units():
-        pattern = re.compile(b"\x00\x00\x00?\x01")
-        pending = b""
-        read = 0
         with Path(path).open("rb") as source:
-            while chunk := source.read(2 * 1024 * 1024):
-                if cancel is not None and cancel.is_set():
-                    raise InterruptedError("任务已取消。")
-                pieces = pattern.split(pending + chunk)
-                yield from pieces[:-1]
-                pending = pieces[-1]
-                if len(pending) > 128 * 1024 * 1024:
-                    raise ValueError("双层 HEVC 数据缺少有效的 NAL 边界。")
-                if progress is not None:
-                    read += len(chunk)
-                    if read < size:
-                        progress(read, size)
-            yield pending
+            yield from _signature_units(source, cancel, size, progress)
 
     sets, frames, payload = set(), 0, hashlib.sha256()
     prefix_sei = []
     for raw in units():
-        unit = raw.rstrip(b"\0")
+        # Retain the callback's immutable bytes contract and Annex B padding rules.
+        unit = bytes(raw).rstrip(b"\0") if inspect_unit is not None or (raw and not raw[-1]) else raw
         if len(unit) < 2:
             continue
         kind = (unit[0] >> 1) & 0x3F

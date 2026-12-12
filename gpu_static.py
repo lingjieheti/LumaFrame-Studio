@@ -3,13 +3,13 @@ from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 import ctypes
 from dataclasses import dataclass
-import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import re
 import tempfile
+from media_io import stream_sha256, volume_turn
 
 
 REGIONS = {(0, 0, 3840, 2160), (480, 0, 2880, 2160)}
@@ -109,16 +109,10 @@ def read_lease(path):
 
 
 def digest(stream, cancel, on_bytes=None):
-    result = hashlib.sha256()
-    if cancel is not None and cancel.is_set():
-        raise InterruptedError("Measurement cancelled")
-    while block := stream.read(4 * 1024 * 1024):
+    def check():
         if cancel is not None and cancel.is_set():
             raise InterruptedError("Measurement cancelled")
-        result.update(block)
-        if on_bytes:
-            on_bytes(stream.tell())
-    return result.hexdigest()
+    return stream_sha256(stream, check=check, on_bytes=on_bytes)
 
 
 def _identity(stat):
@@ -154,7 +148,11 @@ def checkpoint_lease(path, identity, cancel, on_bytes):
         if (not actual[1] or actual != tuple(identity) or actual != _identity(path.stat())
                 or path.is_symlink() or path.stat().st_file_attributes & 0x400):
             raise ChangedPicture("无法绑定已写入的画面暂存文件。")
-        proof = _PictureLease(path, digest(stream, cancel, on_bytes), actual, stream)
+        def check():
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("Measurement cancelled")
+        with volume_turn(path, check):
+            proof = _PictureLease(path, digest(stream, cancel, on_bytes), actual, stream)
         proof.check(path, proof.sha256)
         token = _active_picture.set(proof)
         try:
