@@ -63,10 +63,10 @@ def _worker_lock(path, wait=0):
 
 
 class LibraryQueue:
-    def __init__(self, state_path=None):
+    def __init__(self, state_path=None, *, timeout=10):
         self.path = Path(state_path or default_state_path()).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
+        with self._db(timeout=timeout) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS jobs(
                     id INTEGER PRIMARY KEY, source TEXT NOT NULL, destination TEXT NOT NULL,
@@ -194,8 +194,9 @@ class LibraryQueue:
             raise ValueError("需要明确确认永久删除选中条目的原片")
         return _cleanup_source(self,job_id,str(source),str(destination))
 
-    def snapshot(self):
-        with self._db() as db:
+    def snapshot(self, *, timeout=10):
+        """Interactive views can bound their read wait independently of worker writes."""
+        with self._db(timeout=timeout) as db:
             db.execute("BEGIN")
             control = db.execute("SELECT * FROM control").fetchone()
             rows = db.execute("SELECT id,source,destination,item,state,error,attempts,progress,updated,"

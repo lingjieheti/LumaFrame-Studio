@@ -11,6 +11,11 @@ import tempfile
 from . import pcm
 
 
+# A windowed worker has no console. Do not create a transient console that
+# can be closed in the middle of a packet hash or cover read.
+HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
 def streams(data):
     return [s for s in data["streams"] if s["codec_type"] in ("audio","subtitle")]
 
@@ -21,7 +26,7 @@ def scan(ffmpeg,path,tracks,convert,scratch):
     cmd=[ffmpeg,"-nostdin","-v","error","-copyts","-i",path,*maps,"-c","copy",*codecs,
          "-copytb","1","-avoid_negative_ts","disabled","-f","framehash","-hash","sha256","pipe:1"]
     with tempfile.TemporaryFile(dir=scratch) as f:
-        subprocess.run(cmd,stdout=f,check=True)
+        subprocess.run(cmd,stdout=f,check=True,creationflags=HIDDEN)
         f.seek(0)
         ticks,hashes,times={},defaultdict(hashlib.sha256),defaultdict(lambda:array("q"))
         for row in f:
@@ -81,7 +86,7 @@ def verify(source, dest, before, after, scratch, ffmpeg, *, source_pcm=None, run
                 probe=Path(ffmpeg).with_name("ffprobe.exe")
                 packets=json.loads(subprocess.check_output([probe,"-v","error","-read_intervals",
                     f"%+#{len(ids)+8}","-show_packets","-show_entries","packet=stream_index,size,data_hash",
-                    "-show_data_hash","SHA256","-of","json",path],timeout=15))["packets"]
+                    "-show_data_hash","SHA256","-of","json",path],timeout=15,creationflags=HIDDEN))["packets"]
                 covers=[p for p in packets if p["stream_index"] in ids]
                 if (len(covers)==len(ids) and {p["stream_index"] for p in covers}==ids and
                     all(int(p["size"])>0 and re.fullmatch("SHA256:[0-9a-f]{64}",p["data_hash"]) for p in covers)):
@@ -91,7 +96,7 @@ def verify(source, dest, before, after, scratch, ffmpeg, *, source_pcm=None, run
         for s in data["streams"]:
             if s.get("disposition",{}).get("attached_pic"):
                 packet=subprocess.check_output([ffmpeg,"-v","error","-nostdin","-i",path,"-map",f"0:{s['index']}",
-                       "-frames:v","1","-c","copy","-f","image2pipe","pipe:1"])
+                       "-frames:v","1","-c","copy","-f","image2pipe","pipe:1"],creationflags=HIDDEN)
                 if not packet: raise ValueError("Empty cover attachment")
                 result.append(hashlib.sha256(packet).hexdigest())
         return sorted(result)

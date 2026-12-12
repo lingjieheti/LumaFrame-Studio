@@ -82,11 +82,12 @@ import glass
 from export_progress import ExportProgress, ProgressFeed, ProgressFile, clock_text, eta_text, rate_text, work_text
 from glass import ASSETS, GlassButton, Material, Rail, Stage, Select, ink
 from material_sample import MaterialSample
+from queue_glance import QueueGlance
 from localization import LANGUAGES, Translator, resolve_language
 
 from encode_policy import nvidia_gpu_name, output_targets, recommended_mode
 
-VERSION = "1.9.6"
+VERSION = "1.9.7"
 REPO = "https://github.com/lingjieheti/LumaFrame-Studio"
 SPONSOR = "https://github.com/lingjieheti/suzerain-save-studio/blob/main/SPONSOR.md"
 TARGETS = {
@@ -185,7 +186,7 @@ class SwitchBox(QCheckBox):
         p.setPen(self.palette().color(QPalette.WindowText))
         p.drawText(self.rect().adjusted(0, 0, -55, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
         off = "#60677c" if dark else "#8c94a6"
-        on = "#7977ed" if dark else "#5658c7"
+        on = "#4e88da" if dark else "#235cc7"
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(on if self.isChecked() else off))
         p.drawRoundedRect(track, 11.5, 11.5)
@@ -280,7 +281,7 @@ class Studio(QMainWindow):
         # Leave room for the native Windows title bar and resize frame on scaled displays.
         width, height = available.width() - 16, available.height() - 48
         self.setMinimumSize(min(720, width), min(480, height))
-        self.resize(min(1120, width), min(680, height))
+        self.resize(min(1152, width), min(720, height))
         self.info = None
         self.device_name = None
         self.busy = False
@@ -316,10 +317,10 @@ class Studio(QMainWindow):
         outer = layout(QHBoxLayout, self.root, 14, 0)
         rail = Rail()
         self.rail = rail
-        rail.setFixedWidth(192)
+        rail.setFixedWidth(202)
         outer.addWidget(rail)
         rb = layout(QVBoxLayout, rail, 12, 5)
-        rb.setContentsMargins(13, 24, 13, 20)
+        rb.setContentsMargins(13, 22, 13, 16)
         brand = QWidget()
         bb = layout(QHBoxLayout, brand, 0, 8)
         bb.setContentsMargins(6, 0, 0, 0)
@@ -332,11 +333,11 @@ class Studio(QMainWindow):
         self.brandtext = brandtext
         bt = layout(QVBoxLayout, brandtext, 0, 0)
         bt.addWidget(label("LumaFrame", "brand"))
-        bt.addWidget(label("STUDIO", "brandSmall"))
+        bt.addWidget(label("STUDIO    " + VERSION, "brandSmall"))
         bb.addWidget(brandtext)
         bb.addStretch()
         rb.addWidget(brand)
-        rb.addSpacing(29)
+        rb.addSpacing(21)
         self.nav = []
         self.rail_labels = []
         for i, (title, glyph) in enumerate(
@@ -348,12 +349,16 @@ class Studio(QMainWindow):
             self.nav.append(b)
             self.rail_labels.append((b, title))
             rb.addWidget(b)
-        self.library_button = GlassButton("片库队列", "folder", "nav")
+        self.library_button = GlassButton("片库队列", "library", "nav")
         self.library_button.clicked.connect(self.open_library)
         self.rail_labels.append((self.library_button, "片库队列"))
-        rb.addWidget(self.library_button)
+        rb.insertWidget(3, self.library_button)
         self.library_window = None
         rb.addStretch()
+        self.glance = QueueGlance(rail)
+        self.glance.clicked.connect(self.open_library)
+        rb.addWidget(self.glance)
+        rb.addSpacing(8)
         divisor = QFrame()
         divisor.setObjectName("rule")
         divisor.setFixedHeight(1)
@@ -370,6 +375,20 @@ class Studio(QMainWindow):
         self.stack = QStackedWidget()
         outer.addWidget(self.stack, 1)
         self.workspace = self.page("影片工作台")
+        hardware = QFrame()
+        hardware.setObjectName("hardware")
+        gpu = layout(QHBoxLayout, hardware, 0, 7)
+        gpu.setContentsMargins(11, 6, 11, 6)
+        gpu.addWidget(Glyph("gpu", 16))
+        self.gpu_label = ElidedLabel("检测图形设备…", "device", Qt.ElideRight)
+        self.gpu_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.gpu_label.setMinimumWidth(1)
+        gpu.addWidget(self.gpu_label)
+        self.page_heading.addWidget(hardware)
+        self.theme_button = GlassButton("", "moon")
+        self.theme_button.setFixedSize(39, 39)
+        self.theme_button.clicked.connect(lambda: self.dark_box.toggle())
+        self.page_heading.addWidget(self.theme_button)
         self.workspace_viewport = self.stack.widget(0).findChild(QScrollArea).viewport()
         box = self.workspace
         self.stage = Stage()
@@ -388,22 +407,30 @@ class Studio(QMainWindow):
         self.pick.setFixedWidth(126)
         self.pick.setToolTip("选择本地影片 (Ctrl+O)")
         self.pick.clicked.connect(self.choose)
-        sl.addWidget(self.pick)
+        pick_line = layout(QHBoxLayout, None, 0, 10)
+        pick_line.addWidget(self.pick)
+        self.shortcut_label = label("Ctrl + O", "shortcut")
+        pick_line.addWidget(self.shortcut_label, 0, Qt.AlignVCenter)
+        pick_line.addStretch()
+        self.duration = label("", "timecode")
+        self.duration.hide()
+        pick_line.addWidget(self.duration, 0, Qt.AlignVCenter)
+        sl.addLayout(pick_line)
         sl.addStretch()
         self.size_preview(False)
         self.workspace_viewport.installEventFilter(self)
         card = QFrame()
         card.setObjectName("card")
         box.addWidget(card)
-        cg = layout(QVBoxLayout, card, 20, 13)
+        cg = layout(QVBoxLayout, card, 19, 12)
         section = layout(QHBoxLayout, None, 0, 6)
+        section.addWidget(Glyph("design", 19))
         section.addWidget(label("导出设置", "section"))
         section.addStretch()
-        section.addWidget(Glyph("gpu", 15))
-        self.gpu_label = ElidedLabel("检测图形设备…", "device", Qt.ElideRight)
-        self.gpu_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-        self.gpu_label.setMinimumWidth(1)
-        section.addWidget(self.gpu_label)
+        self.format_note = ElidedLabel("MKV", "formatNote")
+        self.format_note.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.format_note.setMinimumWidth(50)
+        section.addWidget(self.format_note)
         cg.addLayout(section)
         self.events.gpu.connect(self.gpu_name)
         self.targets = Select()
@@ -448,7 +475,7 @@ class Studio(QMainWindow):
         self.path.setPlaceholderText("选择影片后自动生成")
         pb.addWidget(self.path, 1)
         self.browse = GlassButton("更改", "folder")
-        self.browse.setFixedSize(84, 36)
+        self.browse.setFixedSize(108, 42)
         self.browse.clicked.connect(self.set_destination)
         pb.addWidget(self.browse)
         out.addLayout(pb)
@@ -510,8 +537,8 @@ class Studio(QMainWindow):
         self.stopbtn.clicked.connect(self.stop)
         self.stopbtn.hide()
         fh.addWidget(self.stopbtn)
-        self.previewbtn = GlassButton("试转片段")
-        self.previewbtn.setFixedWidth(100)
+        self.previewbtn = GlassButton("试转片段", "preview")
+        self.previewbtn.setFixedWidth(128)
         self.previewbtn.setToolTip("从影片中段的关键帧附近截取约 5 秒，导出一份仅含画面的 4K 试片。")
         self.previewbtn.clicked.connect(lambda: self.start(sample=True))
         fh.addWidget(self.previewbtn)
@@ -521,6 +548,21 @@ class Studio(QMainWindow):
         fh.addWidget(self.renderbtn)
         dock_layout.addWidget(foot)
         h = self.page("导出记录")
+        self.history_search = QLineEdit()
+        self.history_search.setPlaceholderText("搜索片名、路径或日期")
+        self.history_search.setAccessibleName("搜索导出记录")
+        self.history_search.setClearButtonEnabled(True)
+        self.history_search.textChanged.connect(self.filter_history)
+        h.addWidget(self.history_search)
+        self.history_empty = label("没有匹配的导出记录", "muted")
+        self.history_empty.setAlignment(Qt.AlignCenter)
+        self.history_empty.hide()
+        h.addWidget(self.history_empty)
+        self.history_rows = []
+        self.history_find = QShortcut(QKeySequence.Find, self.stack.widget(1))
+        self.history_find.setContext(Qt.WidgetWithChildrenShortcut)
+        self.history_find.activated.connect(self.history_search.setFocus)
+        self.history_find.activated.connect(self.history_search.selectAll)
         self.history_host = QWidget()
         self.history_list = layout(QVBoxLayout, self.history_host, 0, 9)
         h.addWidget(self.history_host)
@@ -613,6 +655,7 @@ class Studio(QMainWindow):
         self.refill_targets()
         self.translate_interface()
         QShortcut(QKeySequence.Open, self, activated=self.choose)
+        QShortcut(QKeySequence("Ctrl+L"), self, activated=self.open_library)
 
         def probe_gpu():
             name = nvidia_gpu_name()
@@ -684,6 +727,8 @@ class Studio(QMainWindow):
             setter(self.words.text(source))
         self.status.setToolTip(self.status.text())
         self.gpu_label.setToolTip(self.gpu_label.text())
+        self.library_button.setToolTip(self.words.text("片库队列") + "   Ctrl+L")
+        self.glance.display(self.words)
         title, _, note = SDR_LIVE_TEXT[self.words.code]
         self.sdr_live.setText(title)
         self.sdr_live.setFixedWidth(self.sdr_live.fontMetrics().horizontalAdvance(title) + 64)
@@ -704,7 +749,10 @@ class Studio(QMainWindow):
         page = QWidget()
         self.page_host = layout(QVBoxLayout, page, 0, 13)
         self.page_host.setContentsMargins(24, 6, 10, 7)
-        self.page_host.addWidget(label(title, "title"))
+        self.page_heading = layout(QHBoxLayout, None, 0, 10)
+        self.page_heading.addWidget(label(title, "title"))
+        self.page_heading.addStretch()
+        self.page_host.addLayout(self.page_heading)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -743,9 +791,22 @@ class Studio(QMainWindow):
         self.resize_rail()
         self.arrange_fields()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.update_glance()
+
+    def hideEvent(self, event):
+        self.glance.monitor(False)
+        super().hideEvent(event)
+
+    def update_glance(self):
+        self.glance.monitor(self.isVisible() and not self.isMinimized()
+                            and self.width() >= 920 and self.height() >= 580)
+
     def resize_rail(self):
         compact = self.width() < 920
-        self.rail.setFixedWidth(68 if compact else 192)
+        self.rail.setFixedWidth(68 if compact else 202)
+        self.update_glance()
         self.brandtext.setVisible(not compact)
         for button, caption in self.rail_labels:
             button.setText("" if compact else self.words.text(caption))
@@ -758,7 +819,7 @@ class Studio(QMainWindow):
         self.setting_fields.removeWidget(self.plan_field)
         self.setting_fields.addWidget(self.format_field, 0, 0)
         self.setting_fields.setColumnStretch(0, 1)
-        self.setting_fields.setColumnStretch(1, int(columns == 2))
+        self.setting_fields.setColumnStretch(1, int(columns == 2 and not self.plan_field.isHidden()))
         if columns == 2:
             self.setting_fields.addWidget(self.plan_field, 0, 1)
         else:
@@ -767,11 +828,11 @@ class Studio(QMainWindow):
     def size_preview(self, compact):
         self.compact_preview = compact
         self.stage.setMinimumHeight(148 if compact else 211)
-        self.stage.setMaximumHeight(166 if compact else 260)
+        self.stage.setMaximumHeight(166 if compact else 310)
         margins = (21, 8, 21, 8) if compact else (29, 20, 27, 21)
         self.stage.layout().setContentsMargins(*margins)
         self.stage.layout().setSpacing(3 if compact else 7)
-        self.film.setStyleSheet("font-size: 27px;" if compact else "")
+        self.film.setStyleSheet("font-size: 25px;" if compact else "")
 
     def eventFilter(self, obj, event):
         if obj is getattr(self, "workspace_viewport", None) and event.type() == QEvent.Resize:
@@ -786,6 +847,8 @@ class Studio(QMainWindow):
 
     def changeEvent(self, event):
         super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange and hasattr(self, "glance"):
+            self.update_glance()
         if event.type() == QEvent.ActivationChange and self.isActiveWindow() and hasattr(self, "slider"):
             effects = glass.system_effects()
             if effects != (self.allow_transparency, self.allow_motion):
@@ -810,13 +873,17 @@ class Studio(QMainWindow):
 
     def apply_style(self):
         fg, mut, card, edge, inp, accent = (
-            ("#f0f2fb", "#b5bed1", "#252936", "#424859", "#1e222e", "#a5a8ff")
+            ("#f1f5fc", "#a4b5ce", "#161f2e", "#2b3a50", "#101827", "#86bcff")
             if self.dark
-            else ("#20253a", "#535e75", "#fcfcff", "#d5dbe7", "#f2f4fa", "#5353bf")
+            else ("#162238", "#55657a", "#ffffff", "#d6dfea", "#f3f6fa", "#235cc7")
         )
-        self.queue_colors = (card, inp, fg, accent, "#20253a" if self.dark else "#ffffff", mut)
+        self.queue_colors = (card, inp, fg, accent, "#0e192a" if self.dark else "#ffffff", mut)
+        self.theme_button.icon_name = "sun" if self.dark else "moon"
+        theme = self.words.text("切换到浅色" if self.dark else "切换到深色")
+        self.theme_button.setToolTip(theme)
+        self.theme_button.setAccessibleName(theme)
         field_bg = inp if self.solid or not self.allow_transparency else (
-            "rgba(24, 29, 42, 200)" if self.dark else "rgba(235, 239, 248, 150)"
+            "rgba(9, 17, 29, 172)" if self.dark else "rgba(237, 242, 249, 160)"
         )
         palette = self.palette()
         for role, c in [
@@ -828,7 +895,7 @@ class Studio(QMainWindow):
             (QPalette.ButtonText, fg),
             (QPalette.PlaceholderText, mut),
             (QPalette.HighlightedText, "#ffffff"),
-            (QPalette.Highlight, "#6662c5"),
+            (QPalette.Highlight, "#235cc7"),
         ]:
             palette.setColor(role, QColor(c))
         self.setPalette(palette)
@@ -837,12 +904,24 @@ class Studio(QMainWindow):
         self.setStyleSheet(f"""
         QWidget {{font-family:{fonts};font-size:14px;color:{fg};}}
         QScrollArea,QScrollArea>QWidget>QWidget,#sheet, QLabel {{background:transparent;}}
-        QLabel#title {{font-size:29px;font-weight:700;}}
-        QLabel#section {{font-size:19px;font-weight:650;}}
+        QLabel#title {{font-size:25px;font-weight:700;}}
+        QLabel#section {{font-size:18px;font-weight:650;}}
         QLabel#brand {{font-family:'Segoe UI';font-size:18px;font-weight:700;}}
-        QLabel#brandSmall {{font-family:'Segoe UI';font-size:9px;letter-spacing:2.2px;color:{mut};}}
-        QLabel#heroTitle {{color:#ffffff;font-size:35px;font-weight:700;}}
+        QLabel#brandSmall {{font-family:'Segoe UI';font-size:10px;font-weight:600;letter-spacing:1.5px;color:{mut};}}
+        QLabel#heroTitle {{color:#ffffff;font-size:33px;font-weight:700;}}
         QLabel#heroDetail {{font-size:14px;color:#f0f3ff;}}
+        QLabel#shortcut {{font:600 12px 'Segoe UI'; color:#e2ecff;}}
+        QLabel#timecode {{font:600 13px 'Consolas';color:white;padding:4px 7px;
+                           background:rgba(9,15,28,202);border-radius:5px;}}
+        QFrame#hardware {{background:{card};border:1px solid {edge};border-radius:9px;}}
+        QLabel#formatNote {{background:{inp};color:{mut};padding:4px 9px;border-radius:5px;
+                            font:600 12px 'Segoe UI';}}
+        QPushButton#queueGlance {{background:{card};border:1px solid {edge};border-radius:12px;}}
+        QPushButton#queueGlance:hover,QPushButton#queueGlance:focus {{border-color:{accent};}}
+        #queueGlance QLabel {{font-size:12px;font-weight:500;color:{mut};}}
+        #queueGlance QLabel#glanceRatio {{font:600 22px 'Segoe UI';color:{fg};}}
+        #queueGlance QLabel#attention {{color:{'#ffc083' if self.dark else '#a24700'};}}
+        #queueGlance QProgressBar::chunk {{background:{'#4cd6b3' if self.dark else '#088472'};border-radius:2px;}}
         QLabel#muted,QLabel#device {{font-size:12px;color:{mut};}}
         QLabel#field {{font-size:13px;font-weight:600;color:{mut};}}
         QLabel#guideTitle {{font-size:15px;font-weight:650;}}
@@ -851,7 +930,7 @@ class Studio(QMainWindow):
         QLabel#dockPercent {{font-size:29px;font-weight:700;color:{accent};}}
         QLabel#dockEta {{font-size:25px;font-weight:650;color:{fg};}}
         QLabel#progressMetric {{font-size:15px;font-weight:600;color:{fg};}}
-        QFrame#card {{background:{card};border:1px solid {edge};border-radius:20px;}}
+        QFrame#card {{background:{card};border:1px solid {edge};border-radius:15px;}}
         QFrame#rule {{background:{edge};border:0;}}
         QLineEdit,QComboBox {{background:{field_bg};padding:7px 12px;border-radius:10px;border:1px solid {edge};min-height:20px;}}
         QComboBox {{padding-right:28px;}}
@@ -861,7 +940,7 @@ class Studio(QMainWindow):
         QComboBox:focus {{padding-right:27px;}}
         QComboBox::drop-down {{border:0;width:26px;background:transparent;}}
         QComboBox::down-arrow {{width:0;height:0;}}
-        QComboBox QAbstractItemView {{background:{card};color:{fg};selection-background-color:#5356ba;selection-color:white;padding:5px;border:1px solid {edge};}}
+        QComboBox QAbstractItemView {{background:{card};color:{fg};selection-background-color:#235cc7;selection-color:white;padding:5px;border:1px solid {edge};}}
         QProgressBar {{background:{edge};border:none;border-radius:3px;}}
         QProgressBar::chunk {{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {accent},stop:1 {'#89c6f7' if self.dark else '#4681bd'});border-radius:3px;}}
         QSlider::groove:horizontal {{background:{edge};height:4px;border-radius:2px;}}
@@ -913,6 +992,7 @@ class Studio(QMainWindow):
         self.show_page(0)
         self.set_controls(False)
         self.stage.set_poster(QPixmap())
+        self.duration.hide()
         self.openbtn.hide()
         self.detailbtn.hide()
         self.bar.hide()
@@ -973,6 +1053,10 @@ class Studio(QMainWindow):
             self.caption(self.status, lambda: self.words.message(err)[:450])
             return
         fps = float(Fraction(info["fps"] or 0))
+        duration = info.get("duration")
+        self.duration.setVisible(bool(duration and duration > 0))
+        if duration and duration > 0:
+            self.duration.setText(clock_text(duration))
         self.caption(self.film_detail, lambda: f"{info['width']} × {info['height']}   ·   {fps:.3f} fps   ·   "
                      + self.words.message(info["profile"] or "未识别格式"))
         self.set_controls(info["supported"])
@@ -1019,6 +1103,10 @@ class Studio(QMainWindow):
         target = self.targets.currentData()
         ready = bool(target and self.info and self.info.get("supported"))
         self.plan_field.setVisible(ready)
+        self.setting_fields.setColumnStretch(1, int(ready and self.field_columns == 2))
+        self.format_note.setText(f"{self.info['target_width']} × {self.info['target_height']}  ·  MKV"
+                                 if ready else "MKV")
+        self.format_note.setToolTip(self.format_note.text())
         eligible = ready and self.can_use_sdr_live()
         self.live_row.setVisible(eligible)
         self.hint.hide()
@@ -1242,10 +1330,23 @@ class Studio(QMainWindow):
         box.setDetailedText(self.failure_detail[-12000:])
         box.open()
 
+    def filter_history(self):
+        terms = self.history_search.text().casefold().split()
+        count = 0
+        for frame, searchable in self.history_rows:
+            match = all(term in searchable for term in terms)
+            frame.setVisible(match)
+            count += match
+        self.history_empty.setVisible(bool(self.history_rows and not count))
+
     def refresh_history(self):
+        self.history_rows.clear()
+        self.history_search.setVisible(bool(self.history))
+        self.history_empty.hide()
         while self.history_list.count():
             item = self.history_list.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
         if not self.history:
             frame = QFrame()
@@ -1265,22 +1366,25 @@ class Studio(QMainWindow):
             name = ElidedLabel(Path(r["path"]).name, "guideTitle")
             name.setToolTip(r["path"])
             v.addWidget(name)
-            v.addWidget(
-                label(
-                    r["time"]
-                    + "   ·   "
-                    + self.words.text(TARGETS.get(r["target"], ""))
-                    + "   ·   "
-                    + self.words.text("{frames} 帧", frames=r["n"]),
-                    "muted",
-                )
-            )
+            meta = "   ·   ".join((r["time"], self.words.text(TARGETS.get(r["target"], "")),
+                                   self.words.text("{frames} 帧", frames=r["n"])))
+            caption = ElidedLabel(meta, "muted", Qt.ElideRight)
+            caption.setToolTip(meta)
+            v.addWidget(caption)
             h.addWidget(desc, 1)
+            copy = GlassButton("", "copy")
+            copy.setFixedWidth(41)
+            copy.setToolTip(self.words.text("复制成片路径"))
+            copy.setAccessibleName(copy.toolTip())
+            copy.clicked.connect(lambda _, p=r["path"]: QApplication.clipboard().setText(p))
+            h.addWidget(copy)
             b = GlassButton(self.words.text("目录"), "folder")
-            b.setFixedWidth(82)
+            b.setFixedWidth(108)
             b.clicked.connect(lambda _, p=r["path"]: shell_path(Path(p).parent))
             h.addWidget(b)
             self.history_list.addWidget(frame)
+            self.history_rows.append((frame, f"{r['path']} {meta}".casefold()))
+        self.filter_history()
 
     def open_output(self):
         shell_path(Path(self.last_output).parent)

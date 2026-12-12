@@ -11,15 +11,15 @@ import threading
 import time
 
 from PySide6.QtCore import QCoreApplication, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QPalette, QPixmap
+from PySide6.QtGui import QColor, QKeySequence, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QTableWidget,
-    QTableWidgetItem, QVBoxLayout,
+    QAbstractItemView, QCheckBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from export_progress import Work, byte_text, clock_text, rate_text, work_text
-from glass import ASSETS
+from glass import ASSETS, Select
 import light_policy
 from library_catalog import scan_library
 from library_runner import LibraryQueue, default_state_path, start_background
@@ -28,6 +28,13 @@ from library_runner import LibraryQueue, default_state_path, start_background
 STATE_NAMES = {
     "pending": "等待处理", "running": "正在处理", "completed": "已导出",
     "kept": "沿用原版", "review": "需要检查", "failed": "处理失败",
+}
+FILTERS = {
+    "all": ("全部状态", ()),
+    "running": ("正在处理", ("running",)),
+    "pending": ("等待处理", ("pending",)),
+    "attention": ("待检查", ("review", "failed")),
+    "done": ("已完成", ("completed", "kept")),
 }
 REASONS = {
     "cross_season_file": "一个文件跨越多个季，请核对集号。",
@@ -43,6 +50,7 @@ REASONS = {
     "Select a separate output directory": "请选择单独的输出目录。",
 }
 ERRORS = (OSError, ValueError, RuntimeError, sqlite3.Error)
+READ_TIMEOUT = .2
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "LumaFrameStudioLibraryQueue"
 
@@ -80,10 +88,24 @@ def configure_login(state_path, enabled):
             winreg.DeleteValue(key, RUN_NAME)
 
 
+class QueueDetails(QPlainTextEdit):
+    """A selectable, wrapping readout even for long paths without spaces."""
+
+    def __init__(self):
+        super().__init__()
+        self.setReadOnly(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setFixedHeight(self.fontMetrics().lineSpacing() * 3 + 12)
+
+    def text(self):
+        return self.toPlainText()
+
+
 class LibraryWindow(QDialog):
     scanned = Signal(object, str)
     disk_checked = Signal(str, object)
     cleaned = Signal(object, str)
+    sampled = Signal(int, object, str)
 
     def __init__(self, parent, words, settings):
         super().__init__(parent)
@@ -91,7 +113,7 @@ class LibraryWindow(QDialog):
         self.settings = settings
         self.state_path = default_state_path()
         try:
-            self.queue = LibraryQueue(self.state_path)
+            self.queue = LibraryQueue(self.state_path, timeout=READ_TIMEOUT)
         except sqlite3.Error as exc:
             raise RuntimeError(str(exc)) from exc
         self.state = {}
@@ -100,6 +122,12 @@ class LibraryWindow(QDialog):
         self.scan_cancel = threading.Event()
         QCoreApplication.instance().aboutToQuit.connect(self.scan_cancel.set)
         self.row_ids = []
+        self.visible_jobs = []
+        self.row_keys = []
+        self.had_jobs = None
+        self.poll_pending = False
+        self.revision = 0
+        self.read_error = ""
         self.space_path = ""
         self.space_free = None
         self.space_time = 0.0
@@ -110,23 +138,96 @@ class LibraryWindow(QDialog):
         self.apply_theme()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setContentsMargins(22, 16, 22, 14)
+        layout.setSpacing(12)
+        header = QHBoxLayout()
+        title = self.label("片库队列")
+        title.setObjectName("queueTitle")
+        title.setWordWrap(False)
+        header.addWidget(title)
+        header.addSpacing(6)
+        self.status = self.label()
+        self.status.setObjectName("queueSubtle")
+        header.addWidget(self.status, 1)
+        self.setup_button = QPushButton()
+        self.setup_button.setAutoDefault(False)
+        self.setup_button.setCheckable(True)
+        self.setup_button.toggled.connect(self.switch_panel)
+        self.resume_button = self.button("开始 / 恢复", self.resume)
+        self.resume_button.setObjectName("queueStart")
+        self.pause_button = self.button("暂停队列", self.pause)
+        for button in (self.setup_button, self.resume_button, self.pause_button):
+            header.addWidget(button)
+        layout.addLayout(header)
+
+        self.overview = QFrame()
+        self.overview.setObjectName("queuePanel")
+        progress = QVBoxLayout(self.overview)
+        progress.setContentsMargins(16, 10, 16, 14)
+        progress.setSpacing(7)
+        line = QHBoxLayout()
+        self.percentage = self.label()
+        self.percentage.setObjectName("queuePercent")
+        self.percentage.setWordWrap(False)
+        self.finished_count = self.label()
+        self.finished_count.setWordWrap(False)
+        self.summary = self.label()
+        self.summary.setObjectName("queueSubtle")
+        self.summary.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        line.addWidget(self.percentage)
+        line.addWidget(self.finished_count)
+        line.addWidget(self.summary, 1)
+        progress.addLayout(line)
+        self.overall = QProgressBar()
+        self.overall.setObjectName("queueOverall")
+        self.stage = self.label()
+        self.bar = QProgressBar()
+        for bar in (self.overall, self.bar):
+            bar.setFixedHeight(6)
+            bar.setTextVisible(False)
+        progress.addWidget(self.overall)
+        self.now = QWidget()
+        current = QVBoxLayout(self.now)
+        current.setContentsMargins(0, 5, 0, 0)
+        current.setSpacing(5)
+        stage_row = QHBoxLayout()
+        self.stage_percent = self.label()
+        self.stage_percent.setObjectName("queueStagePercent")
+        self.stage_percent.setWordWrap(False)
+        stage_row.addWidget(self.stage, 1)
+        stage_row.addWidget(self.stage_percent)
+        current.addLayout(stage_row)
+        current.addWidget(self.bar)
+        progress.addWidget(self.now)
+        layout.addWidget(self.overview)
+
+        self.setup = QScrollArea()
+        self.setup.setWidgetResizable(True)
+        self.setup.setFrameShape(QFrame.NoFrame)
+        panel = QFrame()
+        panel.setObjectName("queuePanel")
+        self.setup.setWidget(panel)
+        layout.addWidget(self.setup, 1)
+        options = QVBoxLayout(panel)
+        options.setContentsMargins(20, 16, 20, 16)
+        options.setSpacing(12)
+        heading = self.label("导入与设置")
+        heading.setObjectName("queueHeading")
+        options.addWidget(heading)
         form = QFormLayout()
-        layout.addLayout(form)
+        form.setSpacing(10)
+        options.addLayout(form)
         self.source = self.path_field(form, "片库目录", "library/source")
         self.output = self.path_field(form, "输出目录", "library/output")
-        types = QHBoxLayout()
-        self.kind = QComboBox()
+        self.kind = Select()
         for value in ("auto", "movies", "series"):
             self.kind.addItem("", value)
         self.kind.setCurrentIndex(max(0, self.kind.findData(settings.value("library/kind", "auto"))))
-        types.addWidget(self.kind)
         self.scan_button = self.button("扫描并加入队列", self.scan)
-        types.addWidget(self.scan_button)
-        types.addStretch()
+        self.scan_button.setObjectName("queueStart")
         kind_label = self.label("内容类型")
         kind_label.setBuddy(self.kind)
-        form.addRow(kind_label, types)
+        form.addRow(kind_label, self.kind)
         metadata = QHBoxLayout()
         self.online = QCheckBox()
         self.captions.append((self.online, "用 TMDB 补全元数据"))
@@ -136,18 +237,18 @@ class LibraryWindow(QDialog):
         self.captions.append((self.organize_folders, "按 NFO 整理成品文件夹"))
         metadata.addWidget(self.organize_folders)
         metadata.addStretch()
-        layout.addLayout(metadata)
+        options.addLayout(metadata)
         self.online_note = self.label("先在本机设置 TMDB_READ_TOKEN。仅按已有 TMDB ID 补全资料；缺少 ID 或凭据时沿用本地资料。")
-        layout.addWidget(self.online_note)
+        options.addWidget(self.online_note)
         self.online_note.hide()
         self.online.toggled.connect(self.online_note.setVisible)
-        self.cleanup_mode = QComboBox()
+        self.cleanup_mode = Select()
         for value in ("keep", "manual", "auto"):
             self.cleanup_mode.addItem("", value)
         cleanup_label = self.label("本批次原片")
         cleanup_label.setBuddy(self.cleanup_mode)
         form.addRow(cleanup_label, self.cleanup_mode)
-        self.light_mode = QComboBox()
+        self.light_mode = Select()
         for mode in light_policy.MODES:
             self.light_mode.addItem("", mode)
         light_label = self.label("片库杜比视界逐帧测光")
@@ -162,7 +263,7 @@ class LibraryWindow(QDialog):
         switches.addWidget(self.live_action)
         switches.addWidget(self.login)
         switches.addStretch()
-        layout.addLayout(switches)
+        options.addLayout(switches)
         self.login.setEnabled(os.name == "nt")
         if os.name == "nt":
             try:
@@ -170,58 +271,91 @@ class LibraryWindow(QDialog):
             except OSError:
                 self.login.setEnabled(False)
         self.login.clicked.connect(self.toggle_login)
-        layout.addWidget(self.label("先处理电影，再按本地总集数从少到多处理剧集。"))
-        layout.addWidget(self.label("输出为 4K 杜比视界 P7 MEL。符合条件的 4K 杜比视界或 HDR10+ 片源直接沿用。输出目录沿用片库结构，默认保留原片。"))
+        for caption in ("先处理电影，再按本地总集数从少到多处理剧集。",
+                        "输出为 4K 杜比视界 P7 MEL。符合条件的 4K 杜比视界或 HDR10+ 片源直接沿用。输出目录沿用片库结构，默认保留原片。"):
+            note = self.label(caption)
+            note.setObjectName("queueSubtle")
+            options.addWidget(note)
+        options.addWidget(self.scan_button, 0, Qt.AlignRight)
+        options.addStretch()
 
-        buttons = QHBoxLayout()
-        self.resume_button = self.button("开始 / 恢复", self.resume)
-        self.resume_button.setObjectName("queueStart")
-        self.pause_button = self.button("暂停队列", self.pause)
+        self.browser = QWidget()
+        layout.addWidget(self.browser, 1)
+        listing = QVBoxLayout(self.browser)
+        listing.setContentsMargins(0, 0, 0, 0)
+        listing.setSpacing(10)
+        filters = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.render_rows)
+        self.find = QShortcut(QKeySequence.Find, self)
+        self.find.activated.connect(self.search.setFocus)
+        self.find.activated.connect(self.search.selectAll)
+        self.state_filter = Select()
+        for key in FILTERS:
+            self.state_filter.addItem("", key)
+        self.state_filter.currentIndexChanged.connect(self.render_rows)
+        self.matches = self.label()
+        self.matches.setWordWrap(False)
+        self.matches.setObjectName("queueSubtle")
+        self.reset_button = self.button("重置筛选", self.reset_filters)
+        self.attention_button = self.button("查看异常", self.show_attention)
+        self.attention_button.setObjectName("queueAttention")
+        filters.addWidget(self.search, 1)
+        for control in (self.state_filter, self.matches, self.reset_button, self.attention_button):
+            filters.addWidget(control)
+        listing.addLayout(filters)
         self.retry_button = self.button("重试所选", self.retry)
         self.cleanup_button = self.button("清理选中原片…", self.cleanup)
-        for button in (self.resume_button, self.pause_button, self.retry_button, self.cleanup_button):
-            buttons.addWidget(button)
-        buttons.addStretch()
-        layout.addLayout(buttons)
-        self.summary = self.label()
-        self.space = self.label()
-        self.stage = self.label()
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 100)
-        self.bar.hide()
-        for widget in (self.summary, self.space, self.stage, self.bar):
-            layout.addWidget(widget)
 
         self.table = QTableWidget(0, 4)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setWordWrap(False)
-        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
         self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(35)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.table.horizontalHeader().setResizeContentsPrecision(64)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         self.table.itemSelectionChanged.connect(self.show_selection)
-        layout.addWidget(self.table, 1)
-        self.details = self.label()
-        self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        listing.addWidget(self.table, 1)
+        self.empty = self.label("没有匹配的项目")
+        self.empty.setObjectName("queueSubtle")
+        self.empty.setAlignment(Qt.AlignCenter)
+        listing.addWidget(self.empty, 1)
+        self.details = QueueDetails()
+        self.inspector = QFrame()
+        self.inspector.setObjectName("queuePanel")
+        detail_line = QHBoxLayout(self.inspector)
+        detail_line.setContentsMargins(12, 8, 12, 8)
+        detail_line.addWidget(self.details, 1)
+        detail_line.addWidget(self.retry_button)
+        detail_line.addWidget(self.cleanup_button)
+        listing.addWidget(self.inspector)
         self.notice = self.label()
-        for widget in (self.details, self.notice):
-            layout.addWidget(widget)
-            widget.hide()
+        self.notice.setObjectName("queueNotice")
+        layout.addWidget(self.notice)
+        self.notice.hide()
+        self.space = self.label()
+        self.space.setObjectName("queueSubtle")
+        layout.addWidget(self.space)
 
         self.scanned.connect(self.scan_finished)
         self.disk_checked.connect(self.update_disk)
         self.cleaned.connect(self.cleanup_finished)
+        self.sampled.connect(self.receive_poll)
         self.timer = QTimer(self)
         self.timer.setInterval(1500)
-        self.timer.timeout.connect(self.refresh)
+        self.timer.timeout.connect(self.poll)
         self.set_language(words)
         self.read_light_mode()
         available = self.screen().availableGeometry()
-        self.resize(min(890, available.width() - 16), min(630, available.height() - 48))
+        self.resize(min(1010, available.width() - 16), min(710, available.height() - 48))
 
     def apply_theme(self):
         parent = self.parentWidget()
@@ -235,19 +369,62 @@ class LibraryWindow(QDialog):
         muted = palette.color(QPalette.PlaceholderText).name()
         if parent and hasattr(parent, "queue_colors"):
             bg, field, text, accent, selected, muted = parent.queue_colors
+        self.dark = QColor(bg).lightness() < 128
+        blue = accent
+        canvas, edge, success, warning, failure, highlight = (
+            ("#0f1724", "#324156", "#65dabb", "#ffca78", "#ff979e", "#29466a")
+            if self.dark else
+            ("#f3f6fb", "#d9e1ed", "#007963", "#935500", "#b62c48", "#dbeaff")
+        )
+        self.state_colors = {
+            "running": blue, "pending": muted, "completed": success,
+            "kept": muted, "review": warning, "failed": failure,
+        }
         self.setStyleSheet(f"""
-            QDialog#libraryQueue {{background: {bg};}}
-            QLabel {{color: {text};}}
-            QPushButton {{padding: 5px 12px; border: 1px solid {muted};
-                          border-radius: 7px; background: {field}; color: {text};}}
-            QPushButton:focus {{border-color: {accent};}}
-            QPushButton:disabled {{color: {muted}; border-color: {field};}}
-            QPushButton#queueStart:enabled {{background: {accent}; border-color: {accent};
+            QDialog#libraryQueue {{background: {canvas};}}
+            QFrame#queuePanel {{background: {bg}; border: 1px solid {edge}; border-radius: 12px;}}
+            QScrollArea, QScrollArea > QWidget > QWidget {{background: transparent;}}
+            QLabel, QCheckBox, QPlainTextEdit {{color: {text}; background: transparent;}}
+            QCheckBox::indicator:unchecked {{background: {field}; border: 1px solid {muted}; border-radius: 3px;}}
+            QLabel#queueTitle {{font-size: 21px; font-weight: 650;}}
+            QLabel#queueHeading {{font-size: 16px; font-weight: 600;}}
+            QLabel#queuePercent {{font-family: 'Segoe UI'; font-size: 24px; font-weight: 650; color: {success};}}
+            QLabel#queueSubtle {{font-size: 13px; color: {muted};}}
+            QLabel#queueNotice, QLabel#queueStagePercent {{color: {blue}; font-weight: 600;}}
+            QPushButton, QLineEdit, QComboBox {{padding: 6px 11px; border: 1px solid {edge};
+                          min-height: 19px; border-radius: 7px; background: {bg}; color: {text};}}
+            QLineEdit, QComboBox {{background: {field}; selection-color: {text}; selection-background-color: {highlight};}}
+            QComboBox, QComboBox:focus {{padding-right: 29px;}}
+            QComboBox::drop-down {{border: 0; width: 25px;}}
+            QComboBox::down-arrow {{width: 0; height: 0;}}
+            QComboBox QAbstractItemView {{background: {bg}; color: {text}; border: 1px solid {edge};
+                                           selection-color: {text}; selection-background-color: {highlight};}}
+            QPushButton:enabled:hover, QLineEdit:hover, QComboBox:hover {{border-color: {muted};}}
+            QPushButton:focus, QLineEdit:focus, QComboBox:focus {{border-color: {blue};}}
+            QPushButton:checked, QPushButton:pressed {{background: {highlight};}}
+            QPushButton#queueAttention {{color: {warning};}}
+            QPushButton:disabled {{color: {muted}; border-color: {edge}; background: transparent;}}
+            QPushButton#queueStart:enabled {{background: {blue}; border-color: {blue};
                                              color: {selected}; font-weight: 600;}}
-            QTableWidget {{background: {bg}; alternate-background-color: {field}; color: {text};
-                gridline-color: {field}; selection-color: {selected}; selection-background-color: {accent};}}
-            QHeaderView::section {{background: {field}; color: {text}; padding: 3px; border: 0;}}
+            QPushButton#queueStart:enabled:hover, QPushButton#queueStart:focus {{border-color: {text};}}
+            QProgressBar {{background: {edge}; border: none; border-radius: 3px;}}
+            QProgressBar::chunk {{background: {blue}; border-radius: 3px;}}
+            QProgressBar#queueOverall::chunk {{background: {success};}}
+            QTableWidget {{background: {bg}; color: {text}; border: 1px solid {edge}; border-radius: 10px;
+                           selection-color: {text}; selection-background-color: {highlight};}}
+            QTableWidget::item {{padding: 0 9px;}}
+            QTableWidget::item:hover:!selected {{background: {field};}}
+            QHeaderView {{background: {bg};}}
+            QHeaderView::section {{background: {bg}; color: {muted}; font-weight: 600;
+                                   padding: 9px 10px; border: 0; border-bottom: 1px solid {edge};}}
+            QScrollBar:vertical {{background: transparent; width: 10px;}}
+            QScrollBar::handle:vertical {{background: {muted}; border-radius: 4px; min-height: 24px;}}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{height: 0;}}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{background: transparent;}}
         """)
+        if hasattr(self, "table"):
+            self.row_keys.clear()
+            self.render_rows()
 
     def label(self, caption=None):
         label = QLabel()
@@ -309,9 +486,39 @@ class LibraryWindow(QDialog):
         self.live_action.setToolTip(words.text("适用于已确认是真人影片的批次。引擎逐片检查 SDR 片源是否适用。"))
         self.organize_folders.setToolTip(words.text("从独立作品目录的本地 NFO 读取片名和年份，用于命名输出目录。"))
         self.table.setHorizontalHeaderLabels([words.text(s) for s in ("影片", "处理状态", "本地集数", "阶段或说明")])
+        self.search.setPlaceholderText(words.text("搜索片名、集号或文件路径") + "    Ctrl+F")
+        self.search.setAccessibleName(words.text("搜索片名、集号或文件路径"))
+        self.state_filter.setAccessibleName(words.text("处理状态"))
+        self.overall.setAccessibleName(words.text("片库总进度"))
+        self.bar.setAccessibleName(words.text("当前项目进度"))
+        self.details.setAccessibleName(words.text("阶段或说明"))
+        for index, (label, _) in enumerate(FILTERS.values()):
+            self.state_filter.setItemText(index, words.text(label))
+        self.row_keys.clear()
+        self.switch_panel()
         if self.notice_text:
             self.set_notice(*self.notice_text)
         self.render()
+
+    def switch_panel(self):
+        editing = self.setup_button.isChecked()
+        self.find.setEnabled(not editing)
+        self.setup_button.setText(self.words.text("返回队列" if editing else "导入与设置"))
+        self.setup.setVisible(editing)
+        self.browser.setVisible(not editing)
+        if editing:
+            self.table.clearSelection()
+            self.table.setCurrentCell(-1, -1)
+        self.show_selection()
+
+    def reset_filters(self):
+        self.search.clear()
+        self.state_filter.setCurrentIndex(0)
+
+    def show_attention(self):
+        self.search.clear()
+        self.state_filter.setCurrentIndex(self.state_filter.findData("attention"))
+        self.table.setFocus()
 
     def set_notice(self, message="", fields=None):
         self.notice_text = (message, fields) if message else None
@@ -326,6 +533,7 @@ class LibraryWindow(QDialog):
 
     def hideEvent(self, event):
         self.timer.stop()
+        self.revision += 1
         super().hideEvent(event)
 
     def scan(self):
@@ -418,6 +626,8 @@ class LibraryWindow(QDialog):
             return
         if items:
             self.set_notice("扫描完成，找到 {count} 个项目。", {"count": len(items)})
+            self.reset_filters()
+            self.setup_button.setChecked(False)
         else:
             self.set_notice("没有找到受支持的影片。")
         self.refresh()
@@ -443,12 +653,14 @@ class LibraryWindow(QDialog):
 
     def selected_job(self):
         i = self.table.currentRow()
-        jobs = self.state.get("jobs", [])
-        return jobs[i] if 0 <= i < len(jobs) else None
+        if not self.setup_button.isChecked() and 0 <= i < len(self.visible_jobs):
+            if self.table.selectionModel().isRowSelected(i):
+                return self.visible_jobs[i]
+        return None
 
     def retry(self):
         job = self.selected_job()
-        if not job or job["state"] not in ("failed", "review"):
+        if self.read_error or not job or job["state"] not in ("failed", "review"):
             return
         try:
             self.queue.retry_failed([job["id"]])
@@ -486,7 +698,7 @@ class LibraryWindow(QDialog):
 
     def cleanup(self):
         job = self.selected_job()
-        if self.cleaning or not job or job["state"] != "completed" or not job.get("allow_source_cleanup"):
+        if self.read_error or self.cleaning or not job or job["state"] != "completed" or not job.get("allow_source_cleanup"):
             return
         try:
             proof = self.queue.cleanup_preview(job["id"])
@@ -528,13 +740,48 @@ class LibraryWindow(QDialog):
             self.set_notice(self.detail_text(error or (result or {}).get("reason") or "此项目无法清理原片。"))
         self.refresh()
 
-    def refresh(self):
-        try:
-            self.state = self.queue.snapshot()
-        except ERRORS as exc:
-            self.set_notice(str(exc))
+    def poll(self):
+        """Periodic SQLite reads must not block typing or stack up during contention."""
+        if self.poll_pending or self.isMinimized():
             return
+        self.poll_pending = True
+        revision = self.revision
+        queue = self.queue
+
+        def read():
+            try:
+                result = queue.snapshot(timeout=READ_TIMEOUT), ""
+            except Exception as exc:
+                result = None, str(exc) or type(exc).__name__
+            try:
+                self.sampled.emit(revision, *result)
+            except RuntimeError:
+                pass  # The window was destroyed while the read was in progress.
+
+        QThreadPool.globalInstance().start(read)
+
+    def receive_poll(self, revision, state, error):
+        self.poll_pending = False
+        if revision != self.revision:
+            return  # A synchronous refresh after a local action superseded this read.
+        self.apply_snapshot(state, error)
+
+    def refresh(self):
+        self.revision += 1
+        try:
+            state = self.queue.snapshot(timeout=READ_TIMEOUT)
+        except ERRORS as exc:
+            self.apply_snapshot(None, str(exc) or type(exc).__name__)
+            return
+        self.apply_snapshot(state)
+
+    def apply_snapshot(self, state, error=""):
+        self.read_error = error
+        if not error:
+            self.state = state
         self.render()
+        if error:
+            return
         jobs = self.state.get("jobs", [])
         job = next((j for j in jobs if j["state"] == "running"), None)
         folder = str(Path(job["destination"]).parent) if job and job.get("destination") else self.output.text().strip()
@@ -565,11 +812,14 @@ class LibraryWindow(QDialog):
     def show_space(self):
         tr = self.words.text
         space = self.state.get("space") or {}
+        path = str(space.get("path") or self.space_path)
+        short_path = self.space.fontMetrics().elidedText(path, Qt.ElideMiddle, 380)
+        self.space.setToolTip(path)
         if space.get("free_bytes") is not None and space.get("required_bytes") is not None:
             text = tr("可用空间 {free}，此项需要 {needed}（{path}）", free=byte_text(space["free_bytes"]),
-                      needed=byte_text(space["required_bytes"]), path=space.get("path", ""))
+                      needed=byte_text(space["required_bytes"]), path=short_path)
         elif self.space_free is not None:
-            text = tr("可用空间 {free}（{path}）", free=byte_text(self.space_free), path=self.space_path)
+            text = tr("可用空间 {free}（{path}）", free=byte_text(self.space_free), path=short_path)
         else:
             text = tr("每项开始前检查可用空间。")
         self.space.setText(text)
@@ -580,7 +830,9 @@ class LibraryWindow(QDialog):
         running = self.state.get("running")
         paused = self.state.get("manual_pause", self.state.get("paused"))
         blocked = bool(self.state.get("space"))
-        if paused:
+        if self.read_error:
+            status = "队列读取失败，正在重试"
+        elif paused:
             status = "当前项目结束后暂停" if running and counts["running"] else "队列已暂停"
         elif blocked:
             status = "等待磁盘空间"
@@ -593,31 +845,77 @@ class LibraryWindow(QDialog):
         else:
             status = "本轮处理结束"
         tr = self.words.text
-        summary = tr(status)
-        if jobs:
-            summary += "  ·  " + tr("待处理 {pending} · 处理中 {running} · 已导出 {completed} · 已沿用 {kept} · 待检查 {attention}",
-                                   pending=counts["pending"], running=counts["running"], completed=counts["completed"],
-                                   kept=counts["kept"], attention=counts["review"] + counts["failed"])
-        self.summary.setText(summary)
-        self.pause_button.setEnabled(bool(running and not paused))
-        self.resume_button.setEnabled(bool((counts["pending"] or counts["running"]) and (paused or not running)))
+        self.status.setText(tr(status))
+        self.status.setToolTip(self.read_error)
+        if self.had_jobs != bool(jobs) or (not jobs and not self.setup_button.isChecked()):
+            self.had_jobs = bool(jobs)
+            self.setup_button.setChecked(not jobs)
+            self.setup_button.setVisible(bool(jobs))
+            self.overview.setVisible(bool(jobs))
+        done = counts["completed"] + counts["kept"]
+        total = len(jobs)
+        self.overall.setRange(0, max(1, total))
+        self.overall.setValue(done)
+        percentage = 100 * done / max(1, total)
+        self.percentage.setText(f"{min(99.9, percentage) if done < total else percentage:.1f}%")
+        self.finished_count.setText(f"{done} / {total}")
+        self.summary.setText(tr("待处理 {pending} · 处理中 {running} · 已导出 {completed} · 已沿用 {kept} · 待检查 {attention}",
+                                pending=counts["pending"], running=counts["running"], completed=counts["completed"],
+                                kept=counts["kept"], attention=counts["review"] + counts["failed"]))
+        self.resume_button.setVisible(bool(jobs) and (paused or not running))
+        self.pause_button.setVisible(bool(running and not paused))
+        self.pause_button.setEnabled(bool(not self.read_error and running and not paused))
+        self.resume_button.setEnabled(bool(not self.read_error and (counts["pending"] or counts["running"])
+                                           and (paused or not running)))
         self.show_space()
+        self.render_rows()
 
+    def render_rows(self):
+        source = self.state.get("jobs", [])
+        states = FILTERS[self.state_filter.currentData()][1]
+        terms = self.search.text().casefold().split()
+        jobs = source
+        if states:
+            jobs = [job for job in jobs if job["state"] in states]
+        if terms:
+            def matches(job):
+                text = f"{job.get('series', '')} {job.get('title', '')} {job['source']} {job.get('destination', '')}"
+                text = text.casefold()
+                return all(term in text for term in terms)
+            jobs = [job for job in jobs if matches(job)]
+        self.matches.setText(f"{len(jobs)} / {len(source)}")
+        self.matches.setVisible(bool(states or terms))
+        self.reset_button.setVisible(bool(states or terms))
+        self.attention_button.setVisible(not (states or terms) and
+                                         any(job["state"] in ("failed", "review") for job in source))
+        self.table.setVisible(bool(jobs))
+        self.empty.setVisible(not jobs)
+        running = self.state.get("running")
+        tr = self.words.text
         ids = [job["id"] for job in jobs]
-        old_row = self.table.currentRow()
-        selected = self.row_ids[old_row] if 0 <= old_row < len(self.row_ids) else None
+        selected = self.selected_job()
+        keys = []
         self.table.blockSignals(True)
         try:
-            self.table.setRowCount(len(jobs))
+            if len(jobs) != len(self.row_ids):
+                self.table.setRowCount(len(jobs))
             for row, job in enumerate(jobs):
                 progress = job.get("progress") or {}
+                # Compare only the displayed fields. Rates and ETA still refresh in
+                # show_selection even when no table cell has changed.
+                key = (job["id"], job["state"], job["source"], job.get("series"), job.get("kind"),
+                       job.get("series_length"), job.get("error"), job.get("reason"), running,
+                       progress.get("stage"), progress.get("percent"))
+                keys.append(key)
+                if row < len(self.row_keys) and self.row_keys[row] == key:
+                    continue
                 state = STATE_NAMES.get(job["state"], job["state"])
                 if job["state"] == "running" and not running:
                     state = "等待恢复"
                 if job["state"] == "running" and running:
                     stage = self.detail_text(progress.get("stage") or "")
                     if progress.get("percent") is not None:
-                        stage = f"{progress['percent']:.0f}%  {stage}".strip()
+                        stage = f"{min(100, max(0, int(progress['percent'])))}%  {stage}".strip()
                 else:
                     stage = self.detail_text(job.get("error") or job.get("reason") or "")
                 title = Path(job["source"]).name
@@ -634,28 +932,35 @@ class LibraryWindow(QDialog):
                     elif item.text() != value:
                         item.setText(value)
                         item.setToolTip(value)
-            if ids != self.row_ids and selected is not None:
-                if selected in ids:
-                    self.table.selectRow(ids.index(selected))
+                    if col == 1:
+                        item.setForeground(QColor(self.state_colors.get(job["state"], self.state_colors["pending"])))
+            if ids != self.row_ids:
+                if selected and selected["id"] in ids:
+                    self.table.selectRow(ids.index(selected["id"]))
                 else:
                     self.table.setCurrentCell(-1, -1)
                     self.table.clearSelection()
             self.row_ids = ids
+            self.visible_jobs = jobs
+            self.row_keys = keys
         finally:
             self.table.blockSignals(False)
         self.show_selection()
 
     def show_selection(self):
         job = self.selected_job()
-        self.cleanup_button.setEnabled(bool(job and job["state"] == "completed" and job.get("source_cleanup") != "removed"
+        self.cleanup_button.setEnabled(bool(not self.read_error and job and job["state"] == "completed"
+                                           and job.get("source_cleanup") != "removed"
                                            and job.get("allow_source_cleanup") and not self.cleaning))
         active = None
-        if self.state.get("running"):
+        if not self.read_error and self.state.get("running"):
             active = job if job and job["state"] == "running" else next(
                 (j for j in self.state.get("jobs", ()) if j["state"] == "running"), None)
         self.show_active(active)
-        self.retry_button.setEnabled(bool(job and job["state"] in ("failed", "review")))
-        self.details.setVisible(bool(job))
+        self.retry_button.setEnabled(bool(not self.read_error and job and job["state"] in ("failed", "review")))
+        self.retry_button.setVisible(self.retry_button.isEnabled())
+        self.cleanup_button.setVisible(self.cleanup_button.isEnabled())
+        self.inspector.setVisible(bool(job))
         if job:
             output = job.get("effective_path") if job["state"] == "kept" else job.get("destination")
             lines = [f"{self.words.text('源文件')}  {job['source']}"]
@@ -663,26 +968,31 @@ class LibraryWindow(QDialog):
                 lines.append(f"{self.words.text('输出文件')}  {output}")
             detail = job.get("error") or job.get("reason")
             if detail:
-                lines.append(self.detail_text(detail))
+                lines.insert(0, self.detail_text(detail))
             lines.extend(self.detail_text(warning) for warning in job.get("warnings", ()))
-            self.details.setText("\n".join(lines))
+            text = "\n".join(lines)
+            if self.details.text() != text:
+                self.details.setPlainText(text)
+        else:
+            self.details.clear()
 
     def detail_text(self, value):
         message = str(value)
         return self.words.message(REASONS.get(message, message))
 
     def show_active(self, job):
-        self.stage.setVisible(bool(job))
-        self.bar.setVisible(bool(job))
+        self.now.setVisible(bool(job))
         if not job:
             return
         p = job.get("progress") or {}
         percent = p.get("percent")
         if percent is None:
             self.bar.setRange(0, 0)
+            self.stage_percent.clear()
         else:
             self.bar.setRange(0, 100)
             self.bar.setValue(min(100, max(0, int(percent))))
+            self.stage_percent.setText(f"{self.bar.value()}%")
         fields = [Path(job["source"]).name]
         if p.get("stage"):
             fields.append(self.detail_text(p["stage"]))
@@ -693,4 +1003,6 @@ class LibraryWindow(QDialog):
                 fields.append(rate_text(p["units_per_second"], work, self.words.text))
         if p.get("stage_remaining_seconds") is not None:
             fields.append(self.words.text("本阶段剩余 {time}", time=clock_text(p["stage_remaining_seconds"])))
+        self.stage.setToolTip("  ·  ".join(fields))
+        fields[0] = self.stage.fontMetrics().elidedText(fields[0], Qt.ElideMiddle, 270)
         self.stage.setText("  ·  ".join(fields))

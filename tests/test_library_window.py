@@ -1,9 +1,11 @@
 """Exercise the desktop queue without launching a media export."""
 import os
-from contextlib import nullcontext
+import sqlite3
+from contextlib import closing, nullcontext
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -142,6 +144,148 @@ class LibraryDesktopTest(unittest.TestCase):
             w.set_language(Translator("ja"))
             self.assertEqual("ライブラリキュー", w.windowTitle())
             self.assertIn("空き容量", w.space.text())
+
+    def test_filter_preserves_job_identity_and_never_operates_on_hidden_rows(self):
+        w = self.window
+        self.assertTrue(w.setup_button.isChecked())
+        jobs = [
+            dict(id=10, source="Movie.mkv", destination="out/Movie.mkv", state="completed", allow_source_cleanup=True),
+            dict(id=11, source="S01E01.mkv", series="Blue Planet", state="failed", error="Source offline"),
+            dict(id=12, source="S01E02.mkv", series="Blue Planet", state="review", reason="destination_exists"),
+            dict(id=13, source="Other.mkv", state="kept"),
+            dict(id=14, source="New.mkv", state="pending"),
+        ]
+        w.state = dict(jobs=jobs, paused=True, running=False)
+        w.render()
+        self.assertFalse(w.setup_button.isChecked())
+        self.assertEqual((w.overall.value(), w.overall.maximum()), (2, 5))
+        w.table.selectRow(0)
+        self.assertTrue(w.cleanup_button.isEnabled())
+        w.attention_button.click()
+        self.assertEqual([11, 12], w.row_ids)
+        self.assertIsNone(w.selected_job())
+        self.assertFalse(w.cleanup_button.isEnabled())
+        with patch.object(w.queue, "cleanup_preview") as check:
+            w.cleanup()
+            check.assert_not_called()
+        w.table.selectRow(1)
+        self.assertIn("already exists", w.details.text())
+        jobs.reverse()
+        w.render()
+        self.assertEqual(12, w.selected_job()["id"])
+        self.assertEqual(0, w.table.currentRow())
+        with patch.object(w.queue, "snapshot", return_value=w.state), patch.object(w.queue, "retry_failed") as retry:
+            w.retry_button.click()
+            retry.assert_called_once_with([12])
+        w.search.setText("blue  s01E01")
+        self.assertEqual([11], w.row_ids)
+        self.assertIsNone(w.selected_job())
+        self.assertFalse(w.retry_button.isEnabled())
+        w.search.setText("not found")
+        self.assertEqual(w.table.rowCount(), 0)
+        self.assertEqual(w.overall.value(), 2)
+        w.reset_button.click()
+        self.assertEqual(len(w.row_ids), len(jobs))
+        w.table.selectRow(w.row_ids.index(11))
+        w.setup_button.click()
+        self.assertFalse(w.retry_button.isEnabled())
+        self.assertIsNone(w.selected_job())
+        w.setup_button.click()
+        self.assertIsNone(w.selected_job())
+
+    def test_incremental_progress_rates_and_translation(self):
+        w = self.window
+        job = dict(id=1, source="movie.mkv", state="running",
+                   progress=dict(stage="Encode", percent=33, stage_remaining_seconds=90))
+        w.state = dict(jobs=[job], running=True)
+        w.render()
+        self.assertIn("00:01:30", w.stage.text())
+        w.state["jobs"] = [dict(job, progress=dict(job["progress"], stage_remaining_seconds=87))]
+        with patch.object(w.table, "item", wraps=w.table.item) as lookup:
+            w.render()
+            lookup.assert_not_called()
+        self.assertIn("00:01:27", w.stage.text())
+        w.set_language(Translator("zh-CN"))
+        self.assertEqual("正在处理", w.table.item(0, 1).text())
+        w.set_language(Translator("ja"))
+        self.assertEqual("処理中", w.table.item(0, 1).text())
+        w.state["jobs"][0].update(state="failed", error="找不到片源")
+        w.render()
+        self.assertEqual("失敗", w.table.item(0, 1).text())
+        self.assertTrue(w.now.isHidden())
+
+    def test_background_reads_coalesce_and_cannot_overwrite_newer_actions(self):
+        w = self.window
+        main_thread = threading.current_thread()
+        wait = threading.Event()
+        jobs = [dict(id=5, source="movie.mkv", state="pending")]
+
+        def sample(*, timeout):
+            self.assertEqual(.2, timeout)
+            if threading.current_thread() is not main_thread:
+                wait.wait(3)
+                return dict(jobs=jobs, paused=False)
+            return dict(jobs=jobs, paused=True)
+
+        with patch.object(w.queue, "snapshot", side_effect=sample) as snapshot:
+            try:
+                w.poll()
+                w.poll()
+                self.assertTrue(w.poll_pending)
+                w.refresh()
+            finally:
+                wait.set()
+                QThreadPool.globalInstance().waitForDone(5000)
+                self.app.processEvents()
+            self.assertEqual(2, snapshot.call_count)
+            self.assertFalse(w.poll_pending)
+            self.assertTrue(w.state["paused"])
+            w.poll()
+            QThreadPool.globalInstance().waitForDone(5000)
+            self.app.processEvents()
+            self.assertFalse(w.state["paused"])
+
+    def test_long_active_filename_and_fractional_progress(self):
+        w = self.window
+        name = "X" * 230 + ".S05E11.mkv"
+        w.state = dict(jobs=[dict(id=7, source=name, state="running", progress=dict(percent=99.9))], running=True)
+        w.render()
+        w.table.selectRow(0)
+        self.assertIn(name, w.details.text())
+        self.assertIn(name, w.stage.toolTip())
+        self.assertNotIn(name, w.stage.text())
+        self.assertIn("S05E11", w.stage.text())
+        self.assertEqual("99%", w.stage_percent.text())
+        self.assertIn("99%", w.table.item(0, 3).text())
+        self.assertEqual(0, w.overall.value())
+
+    def test_locked_read_preserves_selection_and_recovers_without_stale_warning(self):
+        w = self.window
+        with closing(sqlite3.connect(self.db)) as writer:
+            writer.execute("INSERT INTO jobs (source,destination,state,item,updated) VALUES(?,?,?,?,?)",
+                           ("demo.mkv", "out.mkv", "failed", "{}", 0))
+            writer.commit()
+            w.refresh()
+            w.table.selectRow(0)
+            self.assertTrue(w.retry_button.isEnabled())
+            w.set_notice("扫描完成，找到 {count} 个项目。", {"count": 1})
+            writer.execute("BEGIN EXCLUSIVE")
+            try:
+                started = time.monotonic()
+                w.refresh()
+                self.assertLess(time.monotonic() - started, 2)
+                self.assertIn("retrying", w.status.text())
+                self.assertFalse(w.retry_button.isEnabled())
+                self.assertIn("demo.mkv", w.details.text())
+            finally:
+                writer.rollback()
+        w.poll()
+        QThreadPool.globalInstance().waitForDone(5000)
+        self.app.processEvents()
+        self.assertNotIn("retrying", w.status.text())
+        self.assertEqual("", w.status.toolTip())
+        self.assertTrue(w.retry_button.isEnabled())
+        self.assertIn("Scan complete", w.notice.text())
 
     def test_cleanup_requires_an_opted_in_completed_item_and_explicit_confirmation(self):
         w = self.window

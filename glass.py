@@ -94,6 +94,27 @@ def ink(p, name, x, y, color):
         line((5, 8), (8, 8))
         line((5, 12), (10, 12))
         line((13, 5), (13, 15))
+    elif name == "library":
+        for x in (2, 10.5):
+            for y in (2, 10.5):
+                p.drawRoundedRect(QRectF(x, y, 6, 6), 1.25, 1.25)
+    elif name == "copy":
+        p.drawRoundedRect(QRectF(6, 6, 10.5, 11), 2, 2)
+        line((3, 13), (2.5, 13), (2.5, 2.5), (13, 2.5), (13, 3))
+    elif name == "preview":
+        line((5.5, 3.5), (15.5, 9.5), (5.5, 15.5), (5.5, 3.5))
+    elif name == "sun":
+        p.drawEllipse(QPointF(9.5, 9.5), 3.6, 3.6)
+        p.translate(9.5, 9.5)
+        for _ in range(8):
+            line((0, 6.6), (0, 8.6))
+            p.rotate(45)
+    elif name == "moon":
+        q = QPainterPath(QPointF(8.2, 2.2))
+        q.cubicTo(5.2, 8.0, 11.5, 14.2, 17.2, 11.1)
+        q.cubicTo(15.8, 18.4, 5.8, 19.2, 2.9, 12.9)
+        q.cubicTo(.6, 7.9, 3.8, 2.9, 8.2, 2.2)
+        p.drawPath(q)
     elif name == "history":
         p.drawArc(QRectF(2, 2, 15, 15), -136 * 16, 292 * 16)
         line((1, 4), (2, 8), (6, 7))
@@ -204,35 +225,35 @@ class GlassButton(QPushButton):
         hover = self._hover if enabled else 0
         nav, hero, primary = self.role == "nav", self.role == "hero", self.role == "primary"
         rect = QRectF(self.rect()).adjusted(2.5, 2.5 + int(down), -2.5, -3.5)
-        radius = 12 if nav else rect.height() / 2
+        radius = 9 if nav else 10
         path = rounded(rect, radius)
-        text = "#f0f2ff" if dark else "#262a40"
+        text = "#d7e3f4" if dark else "#2c3e57"
         if primary or hero:
             text = "#ffffff"
         if self.selected:
-            text = "#e5e4ff" if dark else "#39368c"
+            text = "#a5d3ff" if dark else "#174eab"
         if not enabled:
             text = "#aaadbc" if dark else "#666b80"
         density = max(0, min(100, getattr(win, "density", 45)))
         if not nav or self.selected or hover:
             if solid:
                 if primary and enabled:
-                    fill = "#5457aa"
+                    fill = "#235cc7"
                 elif hero:
                     fill = "#30394b"
                 elif nav and self.selected:
-                    fill = "#3d4054" if dark else "#e6e6f8"
+                    fill = "#203e62" if dark else "#dfecff"
                 else:
-                    fill = "#333646" if dark else "#e9ebf2"
+                    fill = "#233246" if dark else "#eaf1f9"
                 p.fillPath(path, QColor(fill))
                 p.setPen(QPen(QColor("#666b82" if dark else "#a4a9bc"), 1))
                 p.drawPath(path)
             elif nav:
                 # Rows sit inside the glass sidebar. Selection is a thin ink wash.
                 if self.selected:
-                    p.fillPath(path, gradient(rect, [(0, "#704e538a" if dark else "#c5ffffff"),
-                                                     (1, "#5c6767a8" if dark else "#92d5dafa")]))
-                    rim(p, path, rect, .46)
+                    p.fillPath(path, gradient(rect, [(0, "#cc214777" if dark else "#ecd3e5ff"),
+                                                     (1, "#ae203a58" if dark else "#c7e3efff")]))
+                    rim(p, path, rect, .19)
                 elif hover:
                     p.fillPath(path, QColor(198, 199, 232, round(30 * hover)))
             else:
@@ -261,7 +282,7 @@ class GlassButton(QPushButton):
         font.setWeight(QFont.DemiBold if primary or self.selected or hero else QFont.Medium)
         p.setFont(font)
         p.setPen(QColor(text))
-        icon_space = 24 if self.icon_name else 0
+        icon_space = (30 if nav else 26) if self.icon_name else 0
         pad = 14 if nav else 9
         available = self.width() - 2 * pad - icon_space
         label = p.fontMetrics().elidedText(self.text(), Qt.ElideRight, max(1, available))
@@ -274,7 +295,7 @@ class GlassButton(QPushButton):
         if self.icon_name:
             ink(p, self.icon_name, start + width + 5 if icon_at_end else start,
                 self.height() / 2 - 9.5,
-                text if not nav or self.selected else ("#abaed1" if dark else "#656987"))
+                text if not nav or self.selected else ("#98afcc" if dark else "#546983"))
             if not icon_at_end:
                 start += icon_space
         p.drawText(QRectF(start, 0, width + 2, self.height()), Qt.AlignLeft | Qt.AlignVCenter, label)
@@ -289,16 +310,16 @@ class GlassButton(QPushButton):
             brightness = self.parentWidget().sample_glass(p, self)
             p.restore()
         if not enabled:
-            stops = [(0, "#d43b3e50"), (1, "#c5373a49")] if dark else [(0, "#def0f1f7"), (1, "#dddfe2ec")]
+            stops = [(0, "#d427354a"), (1, "#c5243348")] if dark else [(0, "#def0f4f9"), (1, "#dde3eaf4")]
         elif hero:
             # Neutral smoke keeps the label legible over snow, subtitles and white video frames.
             p.fillPath(path, QColor(16, 23, 49, int(114 + brightness * 91) + density // 7))
             stops = [(0, "#3cffffff"), (.46, "#1ac2d9ff"), (1, "#307b94d0")]
         elif primary:
-            stops = [(0, "#e15167b8"), (.5, "#ee5a56b2"), (1, "#f049499e")]
+            stops = [(0, "#296bd8"), (.5, "#215fcf"), (1, "#1e53bd")]
         else:
-            stops = ([(0, "#d046495c"), (.5, "#b2393d50"), (1, "#c42a2d40")] if dark else
-                     [(0, "#eaffffff"), (.56, "#c8f1f3fa"), (1, "#bcdde3f1")])
+            stops = ([(0, "#d02e415c"), (.5, "#b2253449"), (1, "#c4223046")] if dark else
+                     [(0, "#f8ffffff"), (.56, "#e6f9fbfe"), (1, "#d3edf3fb")])
         p.fillPath(path, gradient(rect, stops))
         if not hero and not primary and enabled:
             p.fillPath(path, QColor(45, 48, 65, density // 2) if dark else QColor(250, 251, 255, density))
@@ -306,7 +327,7 @@ class GlassButton(QPushButton):
         p.setPen(QPen(QColor(16, 20, 51, 60 if dark else 27), 1))
         p.drawPath(path)
         edge = rect.adjusted(.65, .65, -.65, -.65)
-        rim(p, rounded(edge, radius - .65), edge, .82 if enabled else .45)
+        rim(p, rounded(edge, radius - .65), edge, .68 if hero else (.34 if enabled else .16))
 
 
 class Material(QWidget):
@@ -316,13 +337,12 @@ class Material(QWidget):
         win = self.window()
         dark = getattr(win, "dark", False)
         if opaque(win):
-            p.fillRect(r, QColor("#20222c" if dark else "#f3f4f8"))
+            p.fillRect(r, QColor("#0e1622" if dark else "#f3f6fa"))
             return
-        stops = ([(0, "#182234"), (.52, "#171b29"), (1, "#242234")] if dark else
-                 [(0, "#e3eafa"), (.5, "#f3f4fa"), (1, "#eeebf5")])
+        stops = ([(0, "#101c2b"), (.52, "#0c131f"), (1, "#101926")] if dark else
+                 [(0, "#e6eef9"), (.5, "#f5f8fc"), (1, "#eef3fb")])
         p.fillRect(r, gradient(r, stops))
         bloom(p, r, .03, .06, r.width() * .46, QColor(113, 161, 233, 23 if dark else 46))
-        bloom(p, r, .06, .88, r.height() * .58, QColor(161, 132, 215, 21 if dark else 34))
 
 
 class Rail(QWidget):
@@ -332,9 +352,9 @@ class Rail(QWidget):
         win = self.window()
         dark, solid = getattr(win, "dark", False), opaque(win)
         r = QRectF(self.rect()).adjusted(3.5, 2.5, -3.5, -4.5)
-        path = rounded(r, 23)
+        path = rounded(r, 17)
         if solid:
-            p.fillPath(path, QColor("#282b37" if dark else "#f8f9fd"))
+            p.fillPath(path, QColor("#152235" if dark else "#f8f9fd"))
             p.setPen(QPen(QColor("#505365" if dark else "#c9cedc"), 1))
             p.drawPath(path)
             return
@@ -346,14 +366,14 @@ class Rail(QWidget):
         stage = getattr(win, "stage", None)
         if stage is not None and not stage.frosted.isNull():
             tex = stage.frosted
-            p.setOpacity(.46 if dark else .50)
+            p.setOpacity(.18 if dark else .21)
             p.drawPixmap(r, tex, QRectF(tex.width() * .39, 0, tex.width() * .42, tex.height()))
             p.setOpacity(1)
-        fill = ([(0, "#90414a67"), (.48, "#9c2c3044"), (1, "#b332334b")] if dark else
-                [(0, "#aaf6faff"), (.55, "#b8f6f6fc"), (1, "#a6e1e6fb")])
+        fill = ([(0, "#b51e3048"), (.48, "#b81a2738"), (1, "#c219283d")] if dark else
+                [(0, "#dcffffff"), (.55, "#cdf8fbff"), (1, "#b9ebf3ff")])
         p.fillRect(r, gradient(r, fill))
         density = max(0, min(100, getattr(win, "density", 45)))
-        p.fillPath(path, QColor(43, 46, 63, int(density * 1.9)) if dark else
+        p.fillPath(path, QColor(20, 31, 47, int(density * 1.9)) if dark else
                    QColor(246, 248, 255, int(density * 1.9)))
         bloom(p, r, 0, .02, r.width() * 1.25, QColor(212, 234, 255, 20 if dark else 52))
         p.restore()
@@ -361,7 +381,7 @@ class Rail(QWidget):
         p.setPen(QPen(QColor(25, 29, 61, 72 if dark else 32), 1))
         p.drawPath(path)
         edge = r.adjusted(.65, .65, -.65, -.65)
-        rim(p, rounded(edge, 22.4), edge, .67 if dark else .95)
+        rim(p, rounded(edge, 16.4), edge, .26 if dark else .78)
 
 
 class ExportDock(QWidget):
@@ -373,12 +393,12 @@ class ExportDock(QWidget):
         r = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -3.5)
         if r.isEmpty():
             return
-        radius = min(21., r.height() / 2, r.width() / 2)
+        radius = min(14., r.height() / 2, r.width() / 2)
         surface = rounded(r, radius)
         win = self.window()
         dark = getattr(win, "dark", False)
         if opaque(win):
-            p.fillPath(surface, QColor("#292d3c" if dark else "#f9faff"))
+            p.fillPath(surface, QColor("#192637" if dark else "#f9faff"))
             p.setPen(QPen(QColor("#50586c" if dark else "#c5cddd"), 1))
             p.drawPath(surface)
             return
@@ -396,15 +416,15 @@ class ExportDock(QWidget):
             source = QRectF(0, texture.height() * .36, texture.width(), texture.height() * .28)
             p.drawPixmap(r, texture, source)
             p.setOpacity(1.)
-        stops = ([(0, "#ca3e4965"), (.43, "#de252a3a"), (1, "#c2393854")] if dark else
-                 [(0, "#bdebf5ff"), (.44, "#dcffffff"), (1, "#bbd9dcf9")])
+        stops = ([(0, "#ca243855"), (.43, "#e3162333"), (1, "#cc1c3046")] if dark else
+                 [(0, "#dcf1f7ff"), (.44, "#ebffffff"), (1, "#d5e8f1ff")])
         p.fillRect(r, gradient(r, stops))
         density = max(0, min(100, getattr(win, "density", 45)))
-        p.fillRect(r, QColor(36, 40, 55, density) if dark else QColor(249, 250, 255, density))
+        p.fillRect(r, QColor(20, 33, 50, density) if dark else QColor(249, 250, 255, density))
         # A narrow highlight at the rim separates the floating control surface
         # without laying a bright reflection across the progress text.
         sheen = QLinearGradient(r.topLeft(), QPointF(r.left(), r.top() + min(28., r.height() * .4)))
-        sheen.setColorAt(0, QColor(246, 252, 255, 28 if dark else 110))
+        sheen.setColorAt(0, QColor(246, 252, 255, 10 if dark else 80))
         sheen.setColorAt(1, QColor(240, 248, 255, 0))
         p.fillRect(r, sheen)
         p.restore()
@@ -412,7 +432,7 @@ class ExportDock(QWidget):
         p.drawPath(surface)
         inner = r.adjusted(.85, .85, -.85, -.85)
         if not inner.isEmpty():
-            rim(p, rounded(inner, max(0., radius - .85)), inner, .82 if dark else .98)
+            rim(p, rounded(inner, max(0., radius - .85)), inner, .28 if dark else .86)
 
 
 class Stage(QWidget):
@@ -488,7 +508,7 @@ class Stage(QWidget):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         r = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
-        path = rounded(r, 22)
+        path = rounded(r, 16)
         p.setClipPath(path)
         p.fillPath(path, QColor("#151b32"))
         if not self.texture().isNull():
@@ -496,7 +516,7 @@ class Stage(QWidget):
         # A white frame needs enough neutral backing to keep even the last subtitle glyph legible.
         shade = QLinearGradient(r.topLeft(), r.topRight())
         if self.poster.isNull():
-            stops = [(0, 110), (.34, 80), (.68, 15), (1, 4)]
+            stops = [(0, 130), (.34, 100), (.58, 43), (.74, 0)]
         else:
             text_edge = 0
             for kind in ("heroTitle", "heroDetail"):
@@ -515,7 +535,7 @@ class Stage(QWidget):
             p.fillPath(path, QColor(95, 120, 214, 40))
             p.setPen(QPen(QColor("#d9edff"), 3))
             p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 20, 20)
+            p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 14, 14)
         else:
             rim(p, path, r, .68)
 
