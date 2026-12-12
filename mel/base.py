@@ -191,25 +191,6 @@ def prepared_rpu(source,video,aw,ah,offsets,scratch,rpu,run):
     return proof
 
 
-def subtitle_mux_runner(original, runner):
-    """Keep the source's auxiliary track order and SubRip whitespace on MKV remux."""
-    if original["container"]["type"] != "Matroska":
-        return runner
-
-    # engine._mux supplies the replacement HEVC as file 0, then the original
-    # container without video as file 1. mkvmerge otherwise sorts audio ahead
-    # of subtitles, which changes subtitle-first masters.
-    order = ["0:0", *(f"1:{t['id']}" for t in original["tracks"] if t["type"] != "video")]
-
-    def preserve_tracks(command, *args, **kwargs):
-        if Path(command[0]).stem.lower() == "mkvmerge":
-            command = [command[0], "--engage", "keep_whitespaces_in_text_subtitles",
-                       "--track-order", ",".join(order), *command[1:]]
-        return runner(command, *args, **kwargs)
-
-    return preserve_tracks
-
-
 def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
     sourcesig=(source.stat().st_size, source.stat().st_mtime_ns)
     runner=engine._Runner(cancel)
@@ -340,7 +321,7 @@ def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
             language=chapter_streams[0].get("tags",{}).get("language") or "und"
             engine._chapter_xml(chapter_file,data["chapters"],language)
         engine._mux(source,single,output,dict(target_width=3840,target_height=2160,fps=info["fps"]),
-                    timing,original,subtitle_mux_runner(original,runner),engine._audio_starts(source,data,runner),chapter_file)
+                    timing,original,runner,engine._audio_starts(source,data,runner),chapter_file)
         single.unlink()
         outdata=engine._probe(output,runner)
         auxiliary=aux_tracks.verify(source,output,data,outdata,scratch,engine._tool("ffmpeg"),

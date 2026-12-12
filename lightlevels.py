@@ -85,15 +85,18 @@ def measure_content_light(encoded, canvas, offsets, expected_frames, workdir, ru
     if rows is not None:
         peak = max(row[0] for row in rows)
         mean = max(row[1] for row in rows)
+        if strict:
+            levels = gpu_static.certified_rounding(peak, mean)
+            if audit is not None:
+                audit.update(backend="nvdec_cuda", rounding_margin_nits=gpu_static.ROUNDING_MARGIN_NITS)
+            return levels
         # The native reducer uses the same 65536-point ST 2084 table and
         # full-resolution zimg reconstruction. Widen the original boundary
         # window for differences in interpolation and summation order.
         if not any(0 < x < 10000 and abs(x - round(x)) <= 0.025 for x in (peak, mean)):
             if audit is not None:
-                audit.update(backend="nvdec_cuda" if strict else "native")
+                audit.update(backend="native")
             return math.ceil(peak), max(int(peak > 0), math.ceil(mean))
-        if strict:
-            raise gpu_static.GpuLightRequired("测光值接近整数边界，当前 GPU 路径无法完成所需精确复核。")
         selected = light_native.candidates(rows, peak, mean)
     to_rgb = (
         f"zscale=filter=spline36:chromalin={chroma[location]}:min=2020_ncl:rin=limited:m=gbr:r=full:"

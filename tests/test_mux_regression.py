@@ -5,11 +5,12 @@ import struct
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import engine
+from mux_languages import restore
 
 
 class MovieTimeline(unittest.TestCase):
@@ -59,6 +60,31 @@ class MovieTimeline(unittest.TestCase):
             engine._mux("in.mp4", "picture.hevc", "out.mkv", info, "pts", original, args.extend, packets)
         shifts = [args[i + 1] for i, value in enumerate(args) if value == "--sync"]
         self.assertEqual(shifts, ["1:-23", "2:-23", "3:-23"])
+
+    def test_matroska_restores_legacy_language_without_editing_ietf(self):
+        def inventory(language, uid=752):
+            return {
+                "container": {"type": "Matroska"},
+                "tracks": [{"type": "audio", "codec": "E-AC-3",
+                            "properties": {"language": language, "language_ietf": "de", "uid": uid}}],
+            }
+
+        source = inventory("eng")
+        lookup = Mock(side_effect=[inventory("ger"), inventory("eng")])
+        run = Mock()
+        restore(source, "candidate.mkv", run, lookup, str)
+        run.assert_called_once_with(
+            ["mkvpropedit", "candidate.mkv", "--abort-on-warnings", "--disable-language-ietf",
+             "--normalize-language-ietf", "off", "--edit", "track:=752", "--set", "language=eng"])
+        self.assertEqual(lookup.call_count, 2)
+
+        run.reset_mock()
+        with self.assertRaises(ValueError):
+            restore(source, "candidate.mkv", run, Mock(return_value=inventory("ger", uid=902)), str)
+        run.assert_not_called()
+
+        with self.assertRaises(ValueError):
+            restore(source, "candidate.mkv", Mock(), Mock(return_value=inventory("ger")), str)
 
     def test_converted_subtitles_check_all_visible_cues(self):
         def data(codec, index):

@@ -837,6 +837,10 @@ def _mux(source, encoded, out, info, timing, original, run, audio_starts, chapte
     props = video["properties"]
     fps = _ratio(info["fps"])
     args = [_tool("mkvmerge"), "--timestamp-scale", "100000", "-o", out]
+    if original["container"].get("type") == "Matroska":
+        order = ["0:0", *(f"1:{track['id']}" for track in original["tracks"] if track["type"] != "video")]
+        args += ["--engage", "keep_whitespaces_in_text_subtitles", "--track-order", ",".join(order),
+                 "--normalize-language-ietf", "off"]
     if original["container"]["properties"].get("title"):
         args += ["--title", original["container"]["properties"]["title"]]
     args += [
@@ -894,6 +898,9 @@ def _mux(source, encoded, out, info, timing, original, run, audio_starts, chapte
             if match:
                 progress(int(match[1]), 100)
         run(args, status, collect=False)
+    from mux_languages import restore
+
+    restore(original, out, run, _mkv_inventory, _tool)
 
 
 def _text_cues(path, indexes, run):

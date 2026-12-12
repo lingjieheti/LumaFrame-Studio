@@ -5,6 +5,7 @@ import ctypes
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,16 @@ _active_policy = ContextVar("gpu_static_policy", default=None)
 _known_answers = set()
 BUSY = "LUMAFRAME_GPU_BUSY"
 
+# Bound the error against analytic ST 2084 for the same reconstructed pixels.
+# The float32 table index may move by at most 2**-9 / 65535 in PQ; a slope
+# below 100000 nits per PQ bounds that part by 0.002981 nit. The transfer
+# curvature is below 1.2e6 nits per PQ squared, so linear interpolation adds
+# under 0.000035 nit. Float32 LUT values, interpolation and conversion to
+# nits contribute under 0.0017 nit. Binary64 summation and six-decimal output
+# add under 0.000004 nit. A uniform per-pixel bound also bounds the mean and
+# the maximum across a full scan, even when the brightest frame changes.
+ROUNDING_MARGIN_NITS = 0.006
+
 
 class GpuLightRequired(ValueError):
     """The required static scan failed qualification or needs a reference refinement."""
@@ -24,6 +35,27 @@ class GpuLightRequired(ValueError):
 
 class GpuBusy(RuntimeError):
     """The verified helper explicitly yielded for foreground GPU work."""
+
+
+def certified_rounding(peak, mean):
+    """Return whole-nit HDR10 metadata only if both intervals round uniquely."""
+    if not 0 <= mean <= peak <= 10000:
+        raise GpuLightRequired("GPU 测光返回了无效的亮度极值。")
+    if peak == 0:
+        # Keep the established all-black result at the scanner's output precision.
+        return 0, 0
+
+    def bounds(value, minimum):
+        low = math.ceil(math.nextafter(value - ROUNDING_MARGIN_NITS, -math.inf))
+        high = math.ceil(math.nextafter(value + ROUNDING_MARGIN_NITS, math.inf))
+        return max(minimum, low), min(10000, max(minimum, high))
+
+    cll_low, cll_high = bounds(peak, 0)
+    fall_low, fall_high = bounds(mean, 1)
+    if cll_low != cll_high or fall_low != fall_high:
+        raise GpuLightRequired(
+            f"GPU 测光误差范围跨越整数亮度边界。峰值 {peak:.6f} nit，最高帧平均值 {mean:.6f} nit。")
+    return cll_high, fall_high
 
 
 def required(run):

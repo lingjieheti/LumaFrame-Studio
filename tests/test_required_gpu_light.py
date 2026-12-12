@@ -41,6 +41,22 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(len(light_reference.EXPECTED[FULL]), 8)
         self.assertNotEqual(light_reference.EXPECTED[FULL], light_reference.EXPECTED[CROP])
 
+    def test_gpu_rounding_intervals_accept_only_unique_metadata(self):
+        samples = (
+            (10000, 925.007894, (10000, 926)),
+            (7878.992188, 538.449695, (7879, 539)),
+            (8975.977539, 537.970434, (8976, 538)),
+            (10000, 10000, (10000, 10000)),
+            (0, 0, (0, 0)),
+            (10.5, 0, (11, 1)),
+        )
+        for peak, mean, expected in samples:
+            with self.subTest(peak=peak, mean=mean):
+                self.assertEqual(gpu_static.certified_rounding(peak, mean), expected)
+        for peak, mean in ((10000, 925.005), (9.005, 2.1), (10000, 925.006), (8, 9)):
+            with self.subTest(peak=peak, mean=mean), self.assertRaises(gpu_static.GpuLightRequired):
+                gpu_static.certified_rounding(peak, mean)
+
 
 @unittest.skipUnless(os.name == "nt", "Windows share-deny leases")
 class StrictScanTests(unittest.TestCase):
@@ -122,6 +138,8 @@ class StrictScanTests(unittest.TestCase):
                     rows = rows[:-1]
                 if self.fault == "boundary":
                     rows[0] = (9.005, 2.1)
+                if self.fault == "certified_boundary":
+                    rows[0] = (10000, 925.007894)
                 if self.fault == "cancel":
                     raise InterruptedError()
                 if self.fault == "disk":
@@ -177,6 +195,17 @@ class StrictScanTests(unittest.TestCase):
         with (patch("engine._tool",return_value="ffprobe"),patch.object(light_native,"candidates",
               side_effect=AssertionError("CPU refinement attempted")),self.assertRaises(gpu_static.GpuLightRequired)):
             lightlevels.measure_content_light(self.picture,(3840,2160),(0,0,0,0),16,self.root,self.run)
+
+    def test_gpu_only_boundary_passes_without_second_scan_or_cpu_refinement(self):
+        self.run.fault = "certified_boundary"
+        audit = {}
+        with (patch("engine._tool", return_value="ffprobe"), patch.object(light_native, "candidates",
+              side_effect=AssertionError("CPU refinement attempted"))):
+            self.assertEqual(lightlevels.measure_content_light(
+                self.picture, (3840, 2160), (0, 0, 0, 0), 16, self.root, self.run, audit=audit), (10000, 926))
+        self.assertEqual(self.run.events.count("picture.hevc"), 1)
+        self.assertEqual(audit["backend"], "nvdec_cuda")
+        self.assertEqual(audit["rounding_margin_nits"], gpu_static.ROUNDING_MARGIN_NITS)
 
 
 if __name__=="__main__":
