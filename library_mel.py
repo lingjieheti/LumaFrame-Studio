@@ -10,6 +10,7 @@ import tempfile
 from atomic_json import write_json
 import engine
 import gpu_static
+import picture_cache
 from media_io import file_sha256
 from library_catalog import canonical_library_path
 from mel import base, layers, mux
@@ -151,6 +152,7 @@ def _render(source, dest, work, mode, progress, cancel, target, sdr_mapping, spe
         raise FileExistsError("恢复目录已包含其他文件。")
     else:
         write_json(owner, binding, durable=True)
+    cache = None
     def release_encoder():
         nonlocal picture_ready
         if picture_ready is not None:
@@ -159,20 +161,30 @@ def _render(source, dest, work, mode, progress, cancel, target, sdr_mapping, spe
     def make_base(folder, out):
         with ExitStack() as locks:
             def picture_stage(build):
+                nonlocal cache
+                cache = picture_cache.Picture(owner, binding, picture_cache.recipe(base, live_scaler))
                 hold = locks if os.name == "nt" and os.environ.get("LUMAFRAME_GPU_LIGHT") != "0" else None
-                cached = _checkpoint(work, "picture", ".hevc", build, cancel, progress, (25, 26), picture_locks=hold)
+                def load(folder, builder):
+                    return _checkpoint(folder, "picture", ".hevc", builder, cancel, progress,
+                                       (25, 26), picture_locks=hold)
+                cached = cache.checkpoint(build, load, lambda: engine._check_cancel(cancel))
                 release_encoder()
                 return cached
             kwargs = {"live_scaler": live_scaler} if live_scaler else {}
-            return base.build(source, out, _BaseProgress(progress), cancel, picture_stage, **kwargs)
+            result = base.build(source, out, _BaseProgress(progress), cancel, picture_stage, **kwargs)
+            if cache is not None:
+                result = dict(result, picture_checkpoint=cache.pending())
+            return result
     master, bl = _checkpoint(work, "base", ".mkv", make_base, cancel, progress, (69, 71))
     if not bl.get("verified") or (bl["width"], bl["height"]) != (3840, 2160):
         raise ValueError("4K 基础层未通过验收。")
     if live_scaler and any(bl.get(k) != v for k,v in live_scaler.items()):
         raise ValueError("已保存的基础层与本次缩放器不匹配。")
     release_encoder()
-    for name in ("picture.hevc", "picture.json"):
-        (work / name).unlink(missing_ok=True)
+    if cache is None and bl.get("picture_checkpoint"):
+        cache = picture_cache.Picture.resume(owner, binding, bl["picture_checkpoint"])
+    if cache is not None and cache.release():
+        cache = None
 
     progress(72, "生成并逐帧核验 MEL 增强层")
     def make_layers(folder, out):
@@ -205,7 +217,12 @@ def _render(source, dest, work, mode, progress, cancel, target, sdr_mapping, spe
                   audio_count=bl["audio_count"], subtitle_count=bl["subtitle_count"])
     if live_scaler:
         result.update(live_scaler, mode="sdr_live")
-    for name in ("base.mkv", "base.json", "dual.hevc", "dual.json", "source.json"):
+    # A reader may have released a busy picture during assembly. Retry the exact
+    # pair once, keeping the ownership receipt if cleanup is still deferred.
+    cleaned = (cache is None or cache.release()) and not any(
+        (work / name).exists() for name in ("picture.json", "picture.hevc"))
+    names = ("base.mkv", "base.json", "dual.hevc", "dual.json")
+    for name in names + (("source.json",) if cleaned else ()):
         try:
             (work / name).unlink(missing_ok=True)
         except OSError:

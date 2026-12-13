@@ -49,7 +49,8 @@ class MelCheckpointTests(unittest.TestCase):
             if name == "mux":
                 raise InterruptedError
             return self.stage(name, *args)
-        with patch.object(mel.base, "build", side_effect=self.base), patch.object(mel, "_run_stage", side_effect=fail_final):
+        with patch.object(mel.base.ai, "nvenc_exe", return_value=Path(__file__)), \
+                patch.object(mel.base, "build", side_effect=self.base), patch.object(mel, "_run_stage", side_effect=fail_final):
             with self.assertRaises(InterruptedError):
                 self.render()
         self.assertFalse(self.dest.exists())
