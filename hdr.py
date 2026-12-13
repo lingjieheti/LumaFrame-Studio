@@ -11,19 +11,20 @@ from pathlib import Path
 from neural import ROOT, SHADER, filter_path, gpu_filter
 
 
-@lru_cache(maxsize=3)
-def _combined_shader(neural, reference):
+@lru_cache(maxsize=4)
+def _combined_shader(neural, reference, packed_rgb10=False):
     # Compose FSRCNNX and the chosen display transform in one render pass.
     # The temporary directory must outlive the FFmpeg process reading it.
     folder = tempfile.TemporaryDirectory(prefix="hdrconvert_shaders_")
     combined = Path(folder.name) / "upscale_hdr.glsl"
     hdr = ROOT / "shaders" / "SDR_highlights_1000.glsl"
     source = hdr.read_text(encoding="utf-8")
-    if reference:
+    if reference or packed_rgb10:
         # The first paragraph is the libplacebo hook header. Insert the define
         # in the GLSL body; both looks then use the same matrix, EOTF and PQ.
         header, body = source.split("\n\n", 1)
-        source = header + "\n\n#define LF_REFERENCE_WHITE\n" + body
+        flag = "LF_PACKED_RGB10" if packed_rgb10 else "LF_REFERENCE_WHITE"
+        source = header + "\n\n#define " + flag + "\n" + body
     if neural:
         source = SHADER.read_text(encoding="utf-8") + "\n" + source
     combined.write_text(source, encoding="utf-8")
@@ -79,12 +80,16 @@ def write_scene_shader(folder, shots, *, neural=False):
 
 
 def sdr_filter(width, height, target_width, target_height, mode, *, mapping="expand", output_rgb=False,
-               scene_shader=None):
+               scene_shader=None, packed_rgb10=False):
     if mapping not in {"expand", "reference", "scene", "cinema", "auto"}:
         raise ValueError("未知的 SDR 到 HDR 亮度映射。")
     shader = ROOT / "shaders" / "SDR_highlights_1000.glsl"
     neural = mode == "neural" and min(target_width / width, target_height / height) > 1.30
-    if mapping in {"scene", "cinema", "auto"}:
+    if packed_rgb10:
+        if mapping != "expand" or mode != "reference" or not output_rgb or (width, height) != (target_width, target_height):
+            raise ValueError("直接输出 RGB10 仅适用于 RTX 超分前的原尺寸 SDR 高光扩展。")
+        shader = _combined_shader(False, False, True)[1]
+    elif mapping in {"scene", "cinema", "auto"}:
         if scene_shader is None or not Path(scene_shader).is_file():
             raise ValueError("缺少已校验的逐镜调色方案。")
         shader = scene_shader
@@ -92,7 +97,7 @@ def sdr_filter(width, height, target_width, target_height, mode, *, mapping="exp
         shader = _combined_shader(neural, mapping == "reference")[1]
     init, graph = gpu_filter(
         width, height, target_width, target_height, neural=False, inverse=False,
-        shader_override=shader, output_rgb=output_rgb,
+        shader_override=shader, output_rgb=output_rgb, packed_rgb10=packed_rgb10,
     )
     # The MAIN shader gets nonlinear SDR RGB through the true source matrix.
     # It produces actual PQ/BT.2020 RGB values, so the following color-management
@@ -181,12 +186,32 @@ def _shot_starts(marks, levels, *, cancel=None):
 
 
 def measure_output(base_file, work_dir, run, *, active_area=None, expected_frames=None, progress=None):
+    import scene_decode
+
     if expected_frames is not None and (type(expected_frames) is not int or expected_frames < 1):
         raise ValueError("逐镜分析需要有效的预期帧数。")
     exe = ROOT / "bin" / "ffmpeg.exe"
     ffmpeg = str(exe) if exe.exists() else shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("找不到 FFmpeg，无法测量输出亮度。")
+    area = tuple(active_area or scene_decode.FULL)
+    accelerated = scene_decode.eligible(ffmpeg, base_file, expected_frames, area, run)
+    for use_nvdec in ((True, False) if accelerated else (False,)):
+        try:
+            return _measure_scenes(ffmpeg, base_file, work_dir, run, area, expected_frames,
+                                   progress, use_nvdec)
+        except _DecoderUnavailable:
+            # Only a device initialization failure may take the standard
+            # decode path. All brightness measurement still runs on Vulkan.
+            if getattr(run, "cancel", None) is not None and run.cancel.is_set():
+                raise InterruptedError("任务已取消。")
+
+
+class _DecoderUnavailable(RuntimeError):
+    pass
+
+
+def _measure_scenes(ffmpeg, base_file, work_dir, run, active_area, expected_frames, progress, use_nvdec):
     # Reduce full-size PQ MaxRGB tiles on the GPU and expose the three result
     # planes to signalstats. mergeplanes creates fresh frames without scene tags.
     # gbrp stores G (minimum), B (mean), R (maximum), in that order.
@@ -244,10 +269,18 @@ def measure_output(base_file, work_dir, run, *, active_area=None, expected_frame
         # Pad each end so the centred three-frame median keeps the original
         # frame numbers. Only the cut detector suppresses isolated flashes.
         source = "[0:v:0]"
+        if use_nvdec:
+            from scene_decode import filters
+            threads, surface, active_area = filters(active_area)
+            graph_options = ["-filter_complex_threads", str(threads), "-xerror",
+                             "-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
+            source += surface
         if active_area and any(active_area):
             left, right, top, bottom = active_area
-            # Chroma taps must see neighbouring rows across FFmpeg's slice boundaries.
-            graph_options = ["-filter_complex_threads", "1"]
+            # Only the tested 2944x2160 input uses three 720-line slices.
+            # Arbitrary slice boundaries can change the chroma reconstruction.
+            if not use_nvdec:
+                graph_options = ["-filter_complex_threads", "1"]
             # Reconstruct full-resolution PQ chroma before cropping at the
             # exact luma-pixel offset, including odd 4:2:0 boundaries.
             source += ("zscale=filter=spline36:matrixin=2020_ncl:rangein=limited:matrix=gbr:range=full,"
@@ -261,9 +294,16 @@ def measure_output(base_file, work_dir, run, *, active_area=None, expected_frame
             "metadata=mode=print:file="
             + filter_path(marks) + ",nullsink;"
         )
-        run([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", *init, *graph_options,
-             "-i", str(base_file), "-filter_complex", detector + vf, "-map", "[out]",
-             "-an", "-sn", "-f", "null", "-"], parse_line, collect=False)
+        try:
+            run([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", *init, *graph_options,
+                 "-i", str(base_file), "-filter_complex", detector + vf, "-map", "[out]",
+                 "-an", "-sn", "-f", "null", "-"], parse_line, collect=False)
+        except RuntimeError as exc:
+            if use_nvdec and not fields and not levels and any(k in str(exc).lower() for k in (
+                    "device setup failed for decoder", "no device available for decoder",
+                    "failed setup for format cuda", "cannot load nvcuda", "cuvidcreatedecoder")):
+                raise _DecoderUnavailable() from exc
+            raise
         accept()
         if expected_frames is not None and len(levels) // 3 != expected_frames:
             raise ValueError("逐镜亮度分析的实际帧数与输出视频不一致。")

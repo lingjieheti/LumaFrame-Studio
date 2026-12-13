@@ -413,6 +413,44 @@ def rgb10_to_pq():
     )
 
 
+def _sdr_graph(width, height, full, mapping, scene_shader, packed):
+    from hdr import sdr_filter
+
+    init, graph = sdr_filter(width, height, width, height, "reference", mapping=mapping,
+                             output_rgb=True, scene_shader=scene_shader, packed_rgb10=packed)
+    tagging = "setparams=range=" + ("full" if full else "limited")
+    return init, tagging + ":colorspace=bt709:color_primaries=bt709:color_trc=bt709," + graph
+
+
+def _packed_sdr_ok(ffmpeg, hidden):
+    """Check Vulkan packed output and RGB10A2 byte order before opening the movie."""
+    init, graph = _sdr_graph(96, 16, False, "expand", None, True)
+    # Center samples of six 16x16 limited-range BT.709 patches. Small
+    # variations are possible in chroma reconstruction near the shoulders.
+    patches = ((16, 128, 128), (235, 128, 128), (63, 102, 240),
+               (173, 42, 26), (32, 240, 118), (126, 128, 128))
+    rgb = ((0, 0, 0), (769, 769, 769), (545, 334, 225),
+           (493, 600, 368), (296, 201, 582), (426, 426, 426))
+    raw = b"".join(b"".join(bytes([p[i]]) * side for p in patches) * side
+                   for i, side in enumerate((16, 8, 8)))
+    try:
+        result = subprocess.run([*ffmpeg, *init, "-f", "rawvideo", "-pixel_format", "yuv420p",
+                                 "-video_size", "96x16", "-i", "pipe:0", "-vf", graph,
+                                 "-frames:v", "1", "-f", "rawvideo", "pipe:1"],
+                                input=raw, capture_output=True, timeout=20, creationflags=hidden)
+    except subprocess.TimeoutExpired:
+        return False
+    if result.returncode or len(result.stdout) != 96 * 16 * 4:
+        return False
+    for i, expected in enumerate(rgb):
+        pos = 4 * (8 * 96 + 16 * i + 8)
+        word = int.from_bytes(result.stdout[pos:pos+4], "little")
+        if word >> 30 != 3 or any(abs(((word >> (10 * c)) & 1023) - code) > (4 if i else 0)
+                                  for c, code in enumerate(expected)):
+            return False
+    return True
+
+
 def run_worker(params):
     # Windows closes this handle on process exit. Explicitly closing it would
     # kill the worker itself before it can report the final encode status.
@@ -443,30 +481,28 @@ def run_worker(params):
     ffmpeg = [bundled_tool("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", "error"]
     # RGB10A2 expects red in bits 0..9. FFmpeg calls exactly that layout x2bgr10le.
     source_range = "full" if stream.get("color_range") == "pc" else "limited"
-    init_args, rgb16_filter = [], None
+    init_args, source_filter = [], None
+    packed = False
     if params.get("sdr_to_hdr"):
-        from hdr import sdr_filter
-
-        init_args, expansion = sdr_filter(
-            iw, ih, iw, ih, "reference", mapping=params.get("sdr_mapping", "expand"), output_rgb=True,
-            scene_shader=params.get("scene_shader"),
-        )
         full = source_range == "full" or stream["pix_fmt"].startswith("yuvj")
-        tagging = "setparams=range=" + ("full" if full else "limited")
-        rgb16_filter = tagging + ":colorspace=bt709:color_primaries=bt709:color_trc=bt709," + expansion
+        mapping = params.get("sdr_mapping", "expand")
+        check_cancel()
+        packed = mapping == "expand" and not full and _packed_sdr_ok(ffmpeg, hidden)
+        check_cancel()
+        init_args, source_filter = _sdr_graph(iw, ih, full, mapping, params.get("scene_shader"), packed)
+        print("RTX SDR input:", "Vulkan RGB10A2" if packed else "RGB16 + zscale", flush=True)
     elif any(side.get("dv_profile") == 5 for side in stream.get("side_data_list", [])):
         from profile5 import decode_profile5_filter
 
-        init_args, rgb16_filter = decode_profile5_filter(iw, ih, iw, ih, output_rgb=True)
-    if rgb16_filter is None:
+        init_args, source_filter = decode_profile5_filter(iw, ih, iw, ih, output_rgb=True)
+    if source_filter is None:
         source_filter = pq_to_rgb10(source_range)
         if compressed:
             # Filter in the original 10-bit PQ luma/chroma planes before the model.
             source_filter = "hqdn3d=1.5:1.0:2.0:1.5," + source_filter
-    else:
-        # SDR and P5 are reconstructed as RGB16 on Vulkan. Keep chroma at
-        # full resolution all the way to the model input.
-        source_filter = rgb16_filter + ",zscale=rangein=full:range=full:dither=ordered,format=gbrp10le,format=x2bgr10le"
+    elif not packed:
+        # Keep the existing full-chroma path for P5 and all other SDR mappings.
+        source_filter += ",zscale=rangein=full:range=full:dither=ordered,format=gbrp10le,format=x2bgr10le"
     decoder = [
         *ffmpeg,
         *init_args,

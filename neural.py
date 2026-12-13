@@ -19,12 +19,16 @@ def filter_path(path):
 
 
 def gpu_filter(width, height, target_width, target_height, *, neural, inverse, shader_override=None,
-               output_rgb=False):
+               output_rgb=False, packed_rgb10=False):
+    if packed_rgb10 and (not output_rgb or shader_override is None or inverse or neural
+                         or (width, height) != (target_width, target_height)):
+        raise ValueError("直接输出 RGB10 需要原尺寸的专用显卡着色器。")
+    fmt = "x2bgr10le" if packed_rgb10 else "gbrp16le"
     init = ["-init_hw_device", "vulkan=lf:,vendor_id=0x10de", "-filter_hw_device", "lf"]
     params = [
         f"w={int(target_width)}",
         f"h={int(target_height)}",
-        "format=gbrp16le",
+        "format=" + fmt,
         "colorspace=gbr",
         "color_primaries=bt2020",
         "color_trc=smpte2084",
@@ -45,7 +49,7 @@ def gpu_filter(width, height, target_width, target_height, *, neural, inverse, s
         params.append("custom_shader_path=" + filter_path(SHADER))
     if inverse:
         params.extend(["tonemapping=bt.2446a", "inverse_tonemapping=1"])
-    finish = "hwdownload,format=gbrp16le" if output_rgb else RGB16_TO_PQ10
+    finish = "hwdownload,format=" + fmt if output_rgb else RGB16_TO_PQ10
     vf = "hwupload,libplacebo=" + ":".join(params) + "," + finish
     return init, vf
 

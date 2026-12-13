@@ -8,7 +8,24 @@
 // branches in full shader precision until their mix is complete.
 vec3 lf_pq_output(vec3 pq)
 {
+#ifdef LF_PACKED_RGB10
+    // Mirror the RGB plane order of zimg's 16x16 ordered dither. Anchor
+    // the tile to the frame, independent of CPU filter slice boundaries.
+    // Quantize before the intermediate FP16 surface. Every resulting
+    // code/1023 survives FP16 storage followed by 10-bit UNORM rounding.
+    uvec2 xy = uvec2(HOOKED_pos * HOOKED_size);
+    uint rank = 0u;
+    for (uint i = 0u; i < 4u; ++i) {
+        uint x = (xy.x >> i) & 1u;
+        uint y = (xy.y >> i) & 1u;
+        rank = (rank << 2u) | ((x ^ y) << 1u) | x;
+    }
+    vec3 threshold = (vec3(rank, 255u - rank, rank ^ 170u) + 1.0) / 257.0;
+    vec3 codes = roundEven(clamp(pq, 0.0, 1.0) * 65535.0);
+    return floor(codes * (1023.0 / 65535.0) + threshold) * (1.0 / 1023.0);
+#else
     return vec3(unpackHalf2x16(packHalf2x16(pq.rg)), unpackHalf2x16(packHalf2x16(pq.bb)).x);
+#endif
 }
 
 vec3 nits_to_pq(vec3 v)
