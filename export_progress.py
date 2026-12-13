@@ -10,12 +10,27 @@ import time
 from atomic_json import write_json
 
 
+WAIT_LABELS = {"gpu_light_queue": "等待前一项显卡测光", "gpu_light_wait": "等待显卡测光资源"}
+WAIT_KEYS = frozenset(WAIT_LABELS)
+
+
 @dataclass(frozen=True)
 class Work:
     key: str
     done: float
     total: float
     unit: str
+    wait_seconds: int | None = None
+
+
+def work_fields(work):
+    """Publish either a wait timer or actual work counters, never both."""
+    fields = {"stage_key": work.key if work else None}
+    if work and work.key in WAIT_KEYS:
+        fields["wait_seconds"] = work.wait_seconds or 0
+        work = None
+    return dict(fields, completed_units=work.done if work else None,
+                total_units=work.total if work else None, unit=work.unit if work else None)
 
 
 class ProgressFeed:
@@ -26,6 +41,7 @@ class ProgressFeed:
         self.pending = None
         self.last_key = None
         self.last_sent = -math.inf
+        self.wait_started = None
 
     def stage(self, key, current, total, unit):
         if total > 0 and math.isfinite(total) and math.isfinite(current):
@@ -36,6 +52,12 @@ class ProgressFeed:
     def __call__(self, percent, message):
         work, self.pending = self.pending, None
         now = time.monotonic()
+        if work and work.key in WAIT_KEYS:
+            if self.wait_started is None:
+                self.wait_started = now
+            work = Work(work.key, work.done, work.total, work.unit, int(now - self.wait_started))
+        else:
+            self.wait_started = None
         key = (message, work.key, work.unit, work.total) if work else (message,)
         if key == self.last_key and now - self.last_sent < 0.25 and percent < 100:
             if not work or work.done < work.total:
@@ -54,6 +76,10 @@ class ExportProgress:
         # The public file is only complete after the worker returns successfully.
         self.percent = max(self.percent, min(99.9, float(percent)))
         old = self.work
+        if work and work.key in WAIT_KEYS:
+            self.samples.clear()
+            self.work = work
+            return
         if not work or not old or (work.key, work.total, work.unit) != (old.key, old.total, old.unit):
             self.samples.clear()
         elif work.done < old.done:
@@ -107,6 +133,8 @@ def byte_text(value):
 def work_text(work, tr=str.format):
     if not work:
         return ""
+    if work.key in WAIT_KEYS:
+        return tr("已等待 {time}", time=clock_text(work.wait_seconds or 0))
     if work.unit == "bytes":
         return f"{byte_text(work.done)} / {byte_text(work.total)}"
     if work.unit == "frames":
@@ -115,7 +143,7 @@ def work_text(work, tr=str.format):
 
 
 def rate_text(rate, work, tr=str.format):
-    if rate is None or not work:
+    if rate is None or not work or work.key in WAIT_KEYS:
         return "—"
     if work.unit == "bytes":
         return tr("{rate}/秒", rate=byte_text(rate))
@@ -148,10 +176,7 @@ class ProgressFile:
             "elapsed_seconds": int(now - self.started),
             "remaining_seconds": math.ceil(total_eta) if total_eta is not None else None,
             "stage_remaining_seconds": math.ceil(phase_eta) if phase_eta is not None else None,
-            "stage_key": work.key if work else None,
-            "completed_units": work.done if work else None,
-            "total_units": work.total if work else None,
-            "unit": work.unit if work else None,
+            **work_fields(work),
             "units_per_second": rate,
         }
 

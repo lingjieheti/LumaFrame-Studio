@@ -52,7 +52,7 @@ def scan(encoded, canvas, rect, chroma, total, run, progress):
     rows = None
     if HELPER.with_name("light_gpu.exe").is_file() and gpu_static.eligible(encoded, rect, chroma, total, run):
         from gpu_wait import measurement_turn
-        waiting = (lambda: progress(0, total, "gpu_light_wait")) if progress else None
+        waiting = (lambda: progress(0, total, "gpu_light_queue")) if progress else None
         with measurement_turn(total, getattr(run, "cancel", None), waiting) as allowed:
             if allowed:
                 rows = gpu_static.calibrated(encoded, rect, chroma, total, run, progress, HELPER, LIBRARIES, collect)

@@ -219,6 +219,7 @@ def strict_scan(encoded, rect, chroma, total, run, progress, stock, libs, collec
     if not eligible(encoded, rect, chroma, total, run, required_mode=True):
         raise GpuLightRequired("仅显卡测光需要已验收的 UHD HEVC、topleft 色度和受支持的有效画幅。")
     cancel = getattr(run, "cancel", None)
+    queued = (lambda: progress(0, total, "gpu_light_queue")) if progress else None
     waiting = (lambda: progress(0, total, "gpu_light_wait")) if progress else None
     reporting = (lambda n, count, phase: progress(n, count, "gpu_light")) if progress else None
     try:
@@ -229,24 +230,24 @@ def strict_scan(encoded, rect, chroma, total, run, progress, stock, libs, collec
             key = (toolchain, tuple(rect), light_reference.SHA256)
             while True:
                 try:
-                    with gpu_wait.measurement_turn(total, cancel, try_only=True) as acquired:
-                        if acquired:
-                            _probe(run, gpu, "--check-gpu", "cuda-static-light")
-                            if key not in _known_answers:
-                                with tempfile.TemporaryDirectory(prefix=".light-gpu-", dir=Path(encoded).parent) as tmp:
-                                    sample = Path(tmp) / "reference.hevc"
-                                    sample.write_bytes(light_reference.stream())
-                                    reference = collect(gpu, sample, 8, None)
-                                if reference != light_reference.EXPECTED[tuple(rect)]:
-                                    raise GpuLightRequired("GPU 测光自检与该画幅的已核验参考值不符。")
-                                _known_answers.add(key)
-                            rows = collect(gpu, encoded, total, reporting)
-                            if len(rows) != total:
-                                raise GpuLightRequired("GPU 测光帧数不符。")
-                            return rows
+                    with gpu_wait.measurement_turn(total, cancel, queued, required=True):
+                        _probe(run, gpu, "--check-gpu", "cuda-static-light")
+                        if key not in _known_answers:
+                            with tempfile.TemporaryDirectory(prefix=".light-gpu-", dir=Path(encoded).parent) as tmp:
+                                sample = Path(tmp) / "reference.hevc"
+                                sample.write_bytes(light_reference.stream())
+                                reference = collect(gpu, sample, 8, None)
+                            if reference != light_reference.EXPECTED[tuple(rect)]:
+                                raise GpuLightRequired("GPU 测光自检与该画幅的已核验参考值不符。")
+                            _known_answers.add(key)
+                        rows = collect(gpu, encoded, total, reporting)
+                        if len(rows) != total:
+                            raise GpuLightRequired("GPU 测光帧数不符。")
+                        return rows
                 except GpuBusy:
-                    pass  # Discard partial rows. The next collection begins at frame zero.
-                gpu_wait.wait_for_capacity(cancel, waiting)
+                    # Only actual resource pressure needs backoff, outside the lock.
+                    # Discard partial rows. The next collection begins at frame zero.
+                    gpu_wait.wait_for_capacity(cancel, waiting)
     except (ChangedPicture, GpuLightRequired, InterruptedError):
         raise
     except (OSError, RuntimeError, ValueError, OverflowError, KeyError, TypeError) as exc:

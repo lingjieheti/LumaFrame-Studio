@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-from export_progress import ExportProgress, ProgressFeed
+from export_progress import ExportProgress, ProgressFeed, work_fields
 from media_io import stream_sha256
 from library_source import bind_source, file_identity as _id
 
@@ -356,9 +356,7 @@ class _Progress:
             return
         rate, stage_eta, eta = self.tracker.estimates(now)
         saved = self.queue._try_progress(self.job_id, dict(state="running", stage=message,
-                        stage_key=work.key if work else None, percent=self.tracker.percent,
-                        completed_units=work.done if work else None, total_units=work.total if work else None,
-                        unit=work.unit if work else None, units_per_second=rate,
+                        **work_fields(work), percent=self.tracker.percent, units_per_second=rate,
                         remaining_seconds=eta, stage_remaining_seconds=stage_eta,
                         elapsed_seconds=int(now-self.start)))
         if saved:

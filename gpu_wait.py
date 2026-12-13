@@ -9,10 +9,11 @@ MUTEX_NAME = r"Local\LumaFrameStudio.StaticLight.Queue.1"
 
 
 @contextmanager
-def measurement_turn(frames, cancel=None, waiting=None, *, try_only=False):
+def measurement_turn(frames, cancel=None, waiting=None, *, try_only=False, required=False):
     # The reference scan took 35.89 s per 480 frames on the qualified system.
-    # Wait for another measurement for at most one third of that CPU budget.
-    budget = min(900, frames / 40)
+    # Only optional scans have a CPU fallback and therefore a time budget.
+    if required and try_only:
+        raise ValueError("A required measurement must wait for its turn")
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     api.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
     api.CreateMutexW.restype = wintypes.HANDLE
@@ -21,23 +22,35 @@ def measurement_turn(frames, cancel=None, waiting=None, *, try_only=False):
     api.CloseHandle.argtypes = api.ReleaseMutex.argtypes = [wintypes.HANDLE]
     handle = api.CreateMutexW(None, False, MUTEX_NAME)
     if not handle:
-        if try_only:
+        if try_only or required:
             raise ctypes.WinError(ctypes.get_last_error())
         yield False
         return
     acquired = False
     try:
-        deadline = time.monotonic() + budget
+        deadline = None if required else time.monotonic() + min(900, frames / 40)
+        next_report = 0
         state = api.WaitForSingleObject(handle, 0)
-        if state == 258 and waiting is not None:
-            waiting()
-        while not try_only and state == 258 and time.monotonic() < deadline:
+        while state == 258:  # WAIT_TIMEOUT
+            now = time.monotonic()
+            if waiting is not None and now >= next_report:
+                waiting()
+                next_report = time.monotonic() + 1
             if cancel is not None and cancel.is_set():
                 raise InterruptedError("Measurement cancelled")
-            remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
-            state = api.WaitForSingleObject(handle, min(250, remaining_ms))
+            if try_only:
+                break
+            # Wake on handoff or owner exit. Bound only the time to recheck
+            # cancellation, so a queued GPU-only scan never sleeps through a turn.
+            timeout_ms = 250
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                timeout_ms = min(timeout_ms, max(1, int(remaining * 1000)))
+            state = api.WaitForSingleObject(handle, timeout_ms)
         acquired = state in (0, 128)  # signalled or abandoned by a terminated worker
-        if try_only and not acquired and state != 258:
+        if (try_only or required) and not acquired and state != 258:
             raise ctypes.WinError(ctypes.get_last_error())
         if cancel is not None and cancel.is_set():
             raise InterruptedError("Measurement cancelled")

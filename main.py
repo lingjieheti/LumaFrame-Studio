@@ -79,7 +79,7 @@ from PySide6.QtWidgets import (
     QSlider,
 )
 import glass
-from export_progress import ExportProgress, ProgressFeed, ProgressFile, clock_text, eta_text, rate_text, work_text
+from export_progress import WAIT_KEYS, ExportProgress, ProgressFeed, ProgressFile, clock_text, eta_text, rate_text, work_text
 from glass import ASSETS, GlassButton, Material, Rail, Stage, Select, ink
 from material_sample import MaterialSample
 from queue_glance import QueueGlance
@@ -87,7 +87,7 @@ from localization import LANGUAGES, Translator, resolve_language
 
 from encode_policy import nvidia_gpu_name, output_targets, recommended_mode
 
-VERSION = "1.9.12"
+VERSION = "1.9.13"
 REPO = "https://github.com/lingjieheti/LumaFrame-Studio"
 SPONSOR = "https://github.com/lingjieheti/suzerain-save-studio/blob/main/SPONSOR.md"
 TARGETS = {
@@ -1256,8 +1256,9 @@ class Studio(QMainWindow):
         self.status.setToolTip(self.status.text())
         self.status.show()
         self.setWindowTitle(f"{percent} · LumaFrame Studio")
-        self.progress_metrics.setVisible(not cancelling)
-        if not cancelling:
+        show_metrics = not cancelling and not (work and work.key in WAIT_KEYS)
+        self.progress_metrics.setVisible(show_metrics)
+        if show_metrics:
             rate, phase_eta, total_eta = self.progress_tracker.estimates(now)
             self.total_eta.setText(eta_text(total_eta, tr))
             self.stage_eta.setText(tr("收尾中…") if work and work.done >= work.total else eta_text(phase_eta, tr))

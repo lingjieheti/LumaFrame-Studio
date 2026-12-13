@@ -21,6 +21,7 @@ import hdr
 import hdr10
 import rtx_backend
 import sdr_scale
+from export_progress import WAIT_LABELS
 from . import auxiliary as aux_tracks, dynamic_hdr
 from .frame_pipe import run_pair
 from hdr10 import measure_content_light
@@ -191,6 +192,40 @@ def prepared_rpu(source,video,aw,ah,offsets,scratch,rpu,run):
     return proof
 
 
+def _light_progress(progress):
+    stage = None
+    labels = {"light": ("测量有效画面峰值和平均亮度", 37, 59),
+              "light_refine": ("复核亮度边界帧", 59, 60),
+              "gpu_light": ("GPU 逐帧测光", 37, 59)}
+
+    def report(done, total, key):
+        nonlocal stage
+        if key in WAIT_LABELS:
+            # A heartbeat has no new frames. Bypass _Stage's counter deduplication
+            # and let a fresh scan start from zero after GPU resource pressure.
+            stage = None
+            if hasattr(progress, "stage"):
+                progress.stage(key, 0, total, "frames")
+            progress(37, WAIT_LABELS[key])
+            return
+        if stage is None or stage.key != key:
+            label, start, end = labels[key]
+            stage = engine._Stage(progress, key, label, "frames", start, end)
+        stage(done, total)
+
+    return report
+
+
+def _write_light(raw, measured, levels, progress, cancel):
+    """Track input bytes. Only the closed and validated output completes this stage."""
+    size = raw.stat().st_size
+    write = engine._Stage(progress, "light_write", "写入实测 HDR10 亮度", "bytes", 60, 61)
+    write(0, size)
+    hdr10.write_content_light(raw, measured, levels, cancel,
+                              on_bytes=lambda done: write(done, size) if done < size else None)
+    write(size, size)
+
+
 def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
     sourcesig=(source.stat().st_size, source.stat().st_mtime_ns)
     runner=engine._Runner(cancel)
@@ -254,21 +289,7 @@ def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
         else:
             if kind=="sdr" or not cll or (aw,ah)!=(video["width"],video["height"]):
                 runner.gpu_light_required = gpu_static.required(runner)
-                light=engine._Stage(progress,"light","测量有效画面峰值和平均亮度","frames",37,59)
-                refine=engine._Stage(progress,"light_refine","复核亮度边界帧","frames",59,60)
-                gpu_labels={"gpu_light": ("GPU 逐帧测光", 59),
-                            "gpu_light_wait": ("等待显卡测光资源", 37)}
-                gpu_stage = None
-
-                def report_light(done, total, key):
-                    nonlocal gpu_stage
-                    if key in gpu_labels:
-                        if gpu_stage is None or gpu_stage.key != key:
-                            label, end = gpu_labels[key]
-                            gpu_stage = engine._Stage(progress, key, label, "frames", 37, end)
-                        gpu_stage(done, total)
-                    else:
-                        (refine if key == "light_refine" else light)(done, total)
+                report_light = _light_progress(progress)
 
                 with ExitStack() as locks:
                     if raw == encoded_picture and recorded.get("_gpu_picture_sha256"):
@@ -284,10 +305,10 @@ def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
                         runner.gpu_picture = (raw, lease.sha256)
                         runner.gpu_picture_lease = lease
                     if not runner.gpu_light_required:
-                        light(0,n)
+                        report_light(0,n,"light")
                     levels=measure_content_light(raw,CANVAS,offsets,n,scratch,runner,progress=report_light)
                 measured=scratch/"light.hevc"
-                hdr10.write_content_light(raw,measured,levels)
+                _write_light(raw, measured, levels, progress, cancel)
                 if raw != encoded_picture:
                     raw.unlink()
                 raw=measured

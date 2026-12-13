@@ -18,11 +18,24 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from export_progress import Work, byte_text, clock_text, rate_text, work_text
+from export_progress import WAIT_LABELS, Work, byte_text, clock_text, rate_text, work_text
 from glass import ASSETS, Select
 import light_policy
 from library_catalog import scan_library
 from library_runner import LibraryQueue, default_state_path, start_background
+
+
+def _wait_key(progress):
+    key = progress.get("stage_key")
+    # Older workers used the resource key for both kinds of wait.
+    if key == "gpu_light_wait" and "其他测光任务" in (progress.get("stage") or ""):
+        return "gpu_light_queue"
+    return key if key in WAIT_LABELS else None
+
+
+def _wait_time(progress, tr):
+    seconds = progress.get("wait_seconds")
+    return tr("已等待 {time}", time=clock_text(seconds)) if seconds is not None else ""
 
 
 STATE_NAMES = {
@@ -905,7 +918,8 @@ class LibraryWindow(QDialog):
                 # show_selection even when no table cell has changed.
                 key = (job["id"], job["state"], job["source"], job.get("series"), job.get("kind"),
                        job.get("series_length"), job.get("error"), job.get("reason"), running,
-                       progress.get("stage"), progress.get("percent"))
+                       progress.get("stage"), progress.get("percent"), progress.get("stage_key"),
+                       progress.get("wait_seconds"))
                 keys.append(key)
                 if row < len(self.row_keys) and self.row_keys[row] == key:
                     continue
@@ -913,9 +927,14 @@ class LibraryWindow(QDialog):
                 if job["state"] == "running" and not running:
                     state = "等待恢复"
                 if job["state"] == "running" and running:
-                    stage = self.detail_text(progress.get("stage") or "")
-                    if progress.get("percent") is not None:
-                        stage = f"{min(100, max(0, int(progress['percent'])))}%  {stage}".strip()
+                    wait = _wait_key(progress)
+                    if wait:
+                        state = "排队中" if wait == "gpu_light_queue" else "等待资源"
+                        stage = "  ·  ".join(filter(None, [tr(WAIT_LABELS[wait]), _wait_time(progress, tr)]))
+                    else:
+                        stage = self.detail_text(progress.get("stage") or "")
+                        if progress.get("percent") is not None:
+                            stage = f"{min(100, max(0, int(progress['percent'])))}%  {stage}".strip()
                 else:
                     stage = self.detail_text(job.get("error") or job.get("reason") or "")
                 title = Path(job["source"]).name
@@ -980,11 +999,44 @@ class LibraryWindow(QDialog):
         message = str(value)
         return self.words.message(REASONS.get(message, message))
 
+    def _metering_peer(self):
+        """Show another meter's progress only when this queue has one fresh candidate."""
+        now = time.time()
+        peers = [j for j in self.state.get("jobs", ()) if j["state"] == "running"
+                 and (j.get("progress") or {}).get("stage_key") == "gpu_light"
+                 and 0 <= now - (j.get("updated") or 0) <= 25]
+        if len(peers) != 1:
+            return []
+        peer = peers[0]
+        p = peer["progress"]
+        done, total = p.get("completed_units"), p.get("total_units")
+        if not total or done is None or not 0 < done < total:
+            return []
+        fields = [Path(peer["source"]).name, f"{min(99.9, 100 * done / total):.1f}%"]
+        eta = p.get("stage_remaining_seconds")
+        if eta is not None and eta >= 1 and (p.get("units_per_second") or 0) > 0:
+            fields.append(self.words.text("前项约剩 {time}", time=clock_text(eta)))
+        return fields
+
     def show_active(self, job):
         self.now.setVisible(bool(job))
         if not job:
             return
         p = job.get("progress") or {}
+        wait = _wait_key(p)
+        self.bar.setVisible(not wait)
+        if wait:
+            tr = self.words.text
+            fields = [Path(job["source"]).name, tr(WAIT_LABELS[wait])]
+            if wait == "gpu_light_queue":
+                fields.extend(self._metering_peer())
+            self.stage_percent.setText(_wait_time(p, tr))
+            self.stage.setToolTip("  ·  ".join(fields))
+            for i in (0, 2):
+                if i < len(fields):
+                    fields[i] = self.stage.fontMetrics().elidedText(fields[i], Qt.ElideMiddle, 210)
+            self.stage.setText("  ·  ".join(fields))
+            return
         percent = p.get("percent")
         if percent is None:
             self.bar.setRange(0, 0)
