@@ -31,4 +31,4 @@ class LibraryStatusTests(unittest.TestCase):
                                             env=dict(env, PYTHONIOENCODING=f"{encoding}:strict"))
                     for decoder in ("cp936", "utf-8"):
                         job, = json.loads(status.stdout.decode(decoder))["jobs"]
-                        self.assertEqual(Path(job["source"]), source)
+                        self.assertEqual(Path(job["source"]), source.resolve())
