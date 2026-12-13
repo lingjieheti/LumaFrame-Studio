@@ -137,7 +137,7 @@ class StrictScanTests(unittest.TestCase):
                 if self.fault == "short":
                     rows = rows[:-1]
                 if self.fault == "boundary":
-                    rows[0] = (9.005, 2.1)
+                    rows[0] = (9.00005, 2.1)  # ambiguous even after adaptive certification
                 if self.fault == "certified_boundary":
                     rows[0] = (10000, 925.007894)
                 if self.fault == "cancel":

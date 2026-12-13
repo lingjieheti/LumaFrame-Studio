@@ -4,11 +4,11 @@ from contextvars import ContextVar
 import ctypes
 from dataclasses import dataclass
 import json
-import math
 import os
 from pathlib import Path
 import re
 import tempfile
+import gpu_refine
 from media_io import stream_sha256, volume_turn
 
 
@@ -26,7 +26,7 @@ BUSY = "LUMAFRAME_GPU_BUSY"
 # nits contribute under 0.0017 nit. Binary64 summation and six-decimal output
 # add under 0.000004 nit. A uniform per-pixel bound also bounds the mean and
 # the maximum across a full scan, even when the brightest frame changes.
-ROUNDING_MARGIN_NITS = 0.006
+ROUNDING_MARGIN_NITS = gpu_refine.UNIFORM_MARGIN
 
 
 class GpuLightRequired(ValueError):
@@ -37,25 +37,12 @@ class GpuBusy(RuntimeError):
     """The verified helper explicitly yielded for foreground GPU work."""
 
 
-def certified_rounding(peak, mean):
+def certified_rounding(peak, mean, *, refine=False, audit=None):
     """Return whole-nit HDR10 metadata only if both intervals round uniquely."""
-    if not 0 <= mean <= peak <= 10000:
-        raise GpuLightRequired("GPU 测光返回了无效的亮度极值。")
-    if peak == 0:
-        # Keep the established all-black result at the scanner's output precision.
-        return 0, 0
-
-    def bounds(value, minimum):
-        low = math.ceil(math.nextafter(value - ROUNDING_MARGIN_NITS, -math.inf))
-        high = math.ceil(math.nextafter(value + ROUNDING_MARGIN_NITS, math.inf))
-        return max(minimum, low), min(10000, max(minimum, high))
-
-    cll_low, cll_high = bounds(peak, 0)
-    fall_low, fall_high = bounds(mean, 1)
-    if cll_low != cll_high or fall_low != fall_high:
-        raise GpuLightRequired(
-            f"GPU 测光误差范围跨越整数亮度边界。峰值 {peak:.6f} nit，最高帧平均值 {mean:.6f} nit。")
-    return cll_high, fall_high
+    try:
+        return gpu_refine.certify(peak, mean, refine=refine, audit=audit)
+    except ValueError as exc:
+        raise GpuLightRequired(str(exc)) from exc
 
 
 def required(run):

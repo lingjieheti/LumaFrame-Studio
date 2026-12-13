@@ -86,9 +86,9 @@ def measure_content_light(encoded, canvas, offsets, expected_frames, workdir, ru
         peak = max(row[0] for row in rows)
         mean = max(row[1] for row in rows)
         if strict:
-            levels = gpu_static.certified_rounding(peak, mean)
+            levels = gpu_static.certified_rounding(peak, mean, refine=True, audit=audit)
             if audit is not None:
-                audit.update(backend="nvdec_cuda", rounding_margin_nits=gpu_static.ROUNDING_MARGIN_NITS)
+                audit.update(backend="nvdec_cuda")
             return levels
         # The native reducer uses the same 65536-point ST 2084 table and
         # full-resolution zimg reconstruction. Widen the original boundary

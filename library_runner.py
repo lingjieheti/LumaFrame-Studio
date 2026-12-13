@@ -20,6 +20,7 @@ from library_source import bind_source, file_identity as _id
 
 
 GiB = 1024 ** 3
+_LOCK_RETRY_DELAYS = (2, 10)
 
 
 def default_state_path():
@@ -472,6 +473,37 @@ def _disk_guard(path, cancel):
         monitor_thread.join()
 
 
+class _RetryLock(Exception):
+    def __init__(self, identity):
+        self.identity = identity
+
+
+@contextmanager
+def _retryable_io(row, identity, cancel, staged=None):
+    """Only re-enter source inspection or private rendering, never publication or cleanup."""
+    try:
+        yield
+    except OSError as exc:
+        # Do not mistake an ACL error, or a lock masking another error during
+        # unwinding, for a transient Windows sharing/byte-range lock.
+        if (getattr(exc, "winerror", None) not in (32, 33) or cancel.is_set()
+                or exc.__cause__ is not None or exc.__context__ is not None
+                or _nospace(exc) or row["attempts"] >= len(_LOCK_RETRY_DELAYS)):
+            raise
+        if not _same(row["source"], identity):
+            raise Review("片源已变更或无法核实，已停止自动重试") from exc
+        # lstat also detects dangling links. An inaccessible path is not
+        # evidence of absence. Never redo a render that left an output.
+        for path in (Path(row["destination"]), staged):
+            if path is not None:
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    continue
+                raise Review("已存在输出，已停止自动重试") from exc
+        raise _RetryLock(identity) from exc
+
+
 def _process(queue, row, planner, render, picture_ready):
     source, dest = Path(row["source"]), Path(row["destination"])
     if source == dest or dest.resolve() != dest or source.resolve() == dest.resolve():
@@ -513,7 +545,8 @@ def _process(queue, row, planner, render, picture_ready):
     telemetry = _Progress(queue, row["id"])
     cancel = threading.Event()
     telemetry.feed(0,"检查片源与轨道")
-    plan = planner(source, item, telemetry.feed, cancel)
+    with _retryable_io(row, identity, cancel):
+        plan = planner(source, item, telemetry.feed, cancel)
     if plan.get("keep"):
         if not _same(source, identity):
             raise Review("核验期间片源已变更")
@@ -533,13 +566,14 @@ def _process(queue, row, planner, render, picture_ready):
         raise Review("断点中有未登记的输出，需复核后再发布")
     queue._set(row["id"], source_id=_json(identity))
     source_hash = None
-    if item.get("allow_source_cleanup") is True and item.get("cleanup_source_identity") == identity:
-        with source.open("rb") as original:
-            source_hash = _hash_file(original,identity[2],telemetry.feed)
-    with _disk_guard(dest.parent, cancel):
-        result = render(source, staged, plan["mode"], telemetry.feed, cancel, target=plan["target"],
-                        sdr_mapping=plan["sdr_mapping"], speed=plan["speed"], workspace=folder/"layers",
-                        picture_ready=picture_ready)
+    with _retryable_io(row, identity, cancel, staged):
+        if item.get("allow_source_cleanup") is True and item.get("cleanup_source_identity") == identity:
+            with source.open("rb") as original:
+                source_hash = _hash_file(original,identity[2],telemetry.feed)
+        with _disk_guard(dest.parent, cancel):
+            result = render(source, staged, plan["mode"], telemetry.feed, cancel, target=plan["target"],
+                            sdr_mapping=plan["sdr_mapping"], speed=plan["speed"], workspace=folder/"layers",
+                            picture_ready=picture_ready)
     if (not result or result.get("verified") is not True or result.get("output_dv_profile") != 7
             or str(result.get("enhancement_layer","")).upper() != "MEL" or not staged.is_file()
             or staged.is_symlink() or staged.stat().st_size == 0):
@@ -566,6 +600,15 @@ def _rank(row):
 def _run_one(queue, row, planner, render, release):
     try:
         _process(queue, row, planner, render, release)
+    except _RetryLock as exc:
+        # _claim returns the pre-increment row. Use the persisted attempts
+        # as a hard cap even across pauses, crashes and worker restarts.
+        attempt = row["attempts"]
+        retry_at = time.time() + _LOCK_RETRY_DELAYS[attempt]
+        stage = f"文件暂被占用，等待自动重试 {attempt+1}/{len(_LOCK_RETRY_DELAYS)}"
+        queue._set(row["id"], state="pending", source_id=_json(exc.identity), error=str(exc.__cause__),
+                   progress=_json(dict(state="pending", stage=stage, retry_at=retry_at)))
+        return None
     except Exception as exc:
         if isinstance(exc, LowSpace) or _nospace(exc):
             if isinstance(exc, LowSpace):
@@ -595,14 +638,18 @@ def _claim(queue):
         db.execute("BEGIN IMMEDIATE")
         locked = db.execute("SELECT paused OR space IS NOT NULL FROM control").fetchone()[0]
         if locked:
-            return None
-        rows = db.execute("SELECT * FROM jobs WHERE state='pending'").fetchall()
+            return None, None
+        rows = db.execute("SELECT *, COALESCE(json_extract(progress,'$.retry_at'),0) AS retry_at "
+                          "FROM jobs WHERE state='pending'").fetchall()
         if not rows:
-            return None
-        row = min(rows, key=_rank)
-        db.execute("UPDATE jobs SET state='running',error='',attempts=attempts+1,updated=? WHERE id=?",
+            return None, None
+        now = time.time()
+        row = min((r for r in rows if r["retry_at"] <= now), key=_rank, default=None)
+        if row is None:
+            return None, min(r["retry_at"] for r in rows) - now
+        db.execute("UPDATE jobs SET state='running',error='',progress=NULL,attempts=attempts+1,updated=? WHERE id=?",
                    (time.time(), row["id"]))
-        return row
+        return row, None
 
 
 def _drain(queue, pool, planner, render, wait_for_space):
@@ -646,7 +693,7 @@ def _drain(queue, pool, planner, render, wait_for_space):
         # A newly claimed item owns the picture stage, including inspection and
         # checkpoint validation, until its own author explicitly releases it.
         if len(active) < 2 and all(gate.is_set() for gate in active.values()):
-            row = _claim(queue)
+            row, delay = _claim(queue)
             if row is not None:
                 released = threading.Event()
                 def release(gate=released):
@@ -655,6 +702,10 @@ def _drain(queue, pool, planner, render, wait_for_space):
                 future = pool.submit(_run_one, queue, row, planner, render, release)
                 active[future] = released
                 future.add_done_callback(lambda _: wake.set())
+                continue
+            if delay is not None:
+                # Release both the database and picture slot during backoff.
+                wake.wait(min(delay, 2))
                 continue
             if not active:
                 return 0
