@@ -6,6 +6,8 @@
 
 **全自动导出** 将影片拖入工作台，点「导出 4K 文件」即可。软件读取片源格式和尺寸，自动确定输出格式、超分方法和调色方式。「自动处理」显示本次采用的方案。保存位置默认为片源目录，输出格式与保存位置可按播放设备和存储需要更改。
 
+**1.9.10 修复片库状态输出** 含中文、生僻字或表情的文件名可通过 `--library status` 完整读回，支持使用 UTF-8 或 Windows 本地代码页读取 JSON 的脚本。
+
 **1.9.9 减少队列中的校验等待** 在同一机械盘上错开大文件回读，读取下一块数据时同步计算上一块的 SHA-256。优化双层 HEVC 的逐帧签名检查，保留完整校验和现有画质设置。[实测与局限](docs/measurement-1.9.9.md)
 
 **1.9.8 提高 SDR 转 HDR 的亮度精度** 改进 PQ 计算和取整，提升低反差暗场切镜识别。GPU 短时繁忙时暂停提交新帧，负载恢复后接着测。写入 HDR10 亮度信息时减少大块数据复制。[实测与局限](docs/measurement-1.9.8.md)
@@ -100,7 +102,7 @@ BT.709 SDR 自动逐镜调色。一般镜头保留原有明暗关系并调整高
 ```powershell
 .\LumaFrameStudio.exe --library add ".\Library" --output ".\Library-4K" --kind auto
 .\LumaFrameStudio.exe --library resume
-.\LumaFrameStudio.exe --library status | Out-String
+.\LumaFrameStudio.exe --library status | ConvertFrom-Json
 ```
 
 `add` 只负责扫描加入，`resume` 启动或恢复后台处理，`status` 输出 JSON 快照。运行 `.\LumaFrameStudio.exe --library pause` 可在当前工作结束后暂停派发，`.\LumaFrameStudio.exe --library retry` 可将失败或待复核项目重新排队。要单独管理一份队列，在每条命令的 `--library` 后、子命令前传同一份 `--state ".\queue.sqlite3"`。

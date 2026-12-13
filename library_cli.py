@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import sys
 
 import light_policy
 from library_catalog import scan_library
@@ -51,7 +52,10 @@ def main(argv):
         count = queue.enqueue(items)
         print(json.dumps({"enqueued": count}))
     elif opts.command == "status":
-        print(json.dumps(queue.snapshot(), ensure_ascii=False))
+        # JSON escapes let pipe readers using either UTF-8 or the local Windows
+        # code page recover the original path, including supplementary characters.
+        unicode_console = sys.stdout.isatty() and (sys.stdout.encoding or "").lower() in ("utf-8", "utf8", "cp65001")
+        print(json.dumps(queue.snapshot(), ensure_ascii=not unicode_console))
     elif opts.command == "pause":
         queue.pause()
     elif opts.command == "resume":
