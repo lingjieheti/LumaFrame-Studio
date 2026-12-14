@@ -1022,7 +1022,7 @@ def _verify_other(source, output, original, result, chapter_streams, explicit_ch
 
 
 def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_mapping="expand",
-           active_area=None, speed="quality"):
+           active_area=None, speed="quality", final_export=True):
     source = Path(path).resolve(strict=True)
     before = source.stat()
     dest = Path(destination).resolve()
@@ -1708,5 +1708,10 @@ def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_
             result["active_area"] = dict(zip(("left", "right", "top", "bottom"), offsets))
         if container_digest:
             result["container_sha256"] = container_digest
+    if final_export:
+        from soft_subtitles import after_export
+
+        progress(99, "生成并校验柔光字幕")
+        after_export(result, source, cancel=cancel)
     progress(100, "导出与校验均已完成")
     return result

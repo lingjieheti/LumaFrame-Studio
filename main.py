@@ -5,7 +5,8 @@ import sys
 from pathlib import Path
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in (
-    "--rtx-worker", "--sdr-scale-worker", "--mel-picture", "--mel-stage", "--library-worker", "--library"
+    "--rtx-worker", "--sdr-scale-worker", "--mel-picture", "--mel-stage", "--library-worker", "--library",
+    "--soft-subtitles",
 ):
     for channel, fd in (("stdout", 1), ("stderr", 2)):
         if getattr(sys, channel) is None:
@@ -17,6 +18,10 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in (
                 )
             except OSError:
                 setattr(sys, channel, open(os.devnull, "w"))
+    if sys.argv[1] == "--soft-subtitles":
+        from soft_subtitles import main as subtitles_command
+        sys.stdout.reconfigure(encoding="utf-8")
+        raise SystemExit(subtitles_command(sys.argv[2:]))
     if sys.argv[1] == "--library":
         from library_cli import main as library_command
         raise SystemExit(library_command(sys.argv[2:]))
@@ -87,7 +92,7 @@ from localization import LANGUAGES, Translator, resolve_language
 
 from encode_policy import nvidia_gpu_name, output_targets, recommended_mode
 
-VERSION = "1.9.14"
+VERSION = "1.9.15"
 REPO = "https://github.com/lingjieheti/LumaFrame-Studio"
 SPONSOR = "https://github.com/lingjieheti/suzerain-save-studio/blob/main/SPONSOR.md"
 TARGETS = {
@@ -1292,6 +1297,11 @@ class Studio(QMainWindow):
                     scaler = {"rtx": "RTX", "vulkan_spline36": "Vulkan Spline36"}.get(res.get("picture_scaler"))
                     if scaler:
                         parts.append(scaler)
+                subs = res.get("soft_subtitles", {})
+                if subs.get("preferred"):
+                    parts.append(self.words.text("柔光字幕优先"))
+                elif subs.get("status") == "warning":
+                    parts.append(self.words.text("柔光字幕未生成"))
                 if elapsed is not None:
                     parts.append(self.words.text("用时 {time}", time=elapsed))
                 parts.append(Path(res["path"]).name)

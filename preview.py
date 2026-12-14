@@ -174,4 +174,4 @@ def render_sample(source, destination, mode, progress, cancel, *, target, durati
                 ]
             )
         return engine.render(str(excerpt), str(dest), mode, progress, cancel, target=target,
-                             sdr_mapping=sdr_mapping, active_area=active_area, speed=speed)
+                             sdr_mapping=sdr_mapping, active_area=active_area, speed=speed, final_export=False)

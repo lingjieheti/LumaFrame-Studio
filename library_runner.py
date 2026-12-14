@@ -419,6 +419,10 @@ def _finish(queue, row, folder, staged, source_identity, output_identity, result
         raise Review("成片发布后文件身份不符")
     report = dict(result, destination=str(dest), path=str(dest))
     report["metadata"] = _metadata(json.loads(row["item"]))
+    # Also reached on receipt recovery. Never attach a sidecar to a private staging name.
+    from soft_subtitles import after_export
+    queue._try_progress(row["id"], dict(state="running", percent=99, stage="生成并校验柔光字幕"))
+    after_export(report, row["source"])
     progress = dict(state="completed", percent=100, stage="成片已校验")
     queue._set(row["id"], state="completed", result=_json(report), error="", progress=_json(progress))
     # Only remove empty directories and our two known private files after successful delivery.

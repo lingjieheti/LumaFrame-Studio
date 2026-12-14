@@ -367,6 +367,8 @@ GUI_MESSAGES = {
     "正在导出": ("Export in progress", "書き出し中"),
     "取消当前导出并关闭工作台？": ("Cancel the export and close the workspace?", "書き出しをキャンセルしてワークスペースを閉じますか？"),
     "成片已校验": ("Export verified", "出力ファイルを検証しました"),
+    "柔光字幕优先": ("Soft subtitles preferred", "柔光字幕を優先"),
+    "柔光字幕未生成": ("Soft subtitles unavailable", "柔光字幕は生成されませんでした"),
     "进度文件必须与片源、成片和验收结果使用不同的路径。": (
         "Use a separate progress file. It must have a different path from the source, output and verification report.",
         "進捗ファイルには、入力、出力、検証レポートと異なるパスを指定してください。",

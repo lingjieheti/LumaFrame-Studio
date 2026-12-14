@@ -361,6 +361,10 @@ ENGINE_MESSAGES = {
         "Verifying the Dolby Vision frame count and SHA-256 digest",
         "Dolby Visionのフレーム数とSHA-256を照合中",
     ),
+    "生成并校验柔光字幕": (
+        "Creating and verifying soft subtitles",
+        "柔光字幕を生成して検証中",
+    ),
     "导出与校验均已完成": (
         "Export and verification complete",
         "書き出しと検証が完了しました",

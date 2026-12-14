@@ -265,7 +265,8 @@ def build(source, dest, progress, cancel, picture_stage, live_scaler=None):
             # The bundled engine first reconstructs P5 or the full original P7 BL/EL
             # into a supported HDR10-compatible picture and migrates that source RPU.
             picture_src=scratch/"reconstructed-p81.mkv"
-            engine.render(str(source),str(picture_src),"rtx",progress,cancel,target="preserve",speed="fast")
+            engine.render(str(source),str(picture_src),"rtx",progress,cancel,target="preserve",speed="fast",
+                          final_export=False)
             picture_v=engine._video(engine._probe(picture_src,runner))
             static=engine._static_hdr(picture_src,picture_v,runner)
         master,cll=(SDR_MASTER,None) if kind=="sdr" else static
