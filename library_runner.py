@@ -15,6 +15,8 @@ import threading
 import time
 
 from export_progress import ExportProgress, ProgressFeed, work_fields
+import disk_reserve
+from disk_reserve import LowSpace
 from media_io import stream_sha256
 from library_source import bind_source, file_identity as _id
 
@@ -168,7 +170,10 @@ class LibraryQueue:
 
     def resume(self):
         with self._db() as db:
-            db.execute("UPDATE control SET paused=0")
+            # Imported queues recheck their local write budget on every claim.
+            # Resume may follow an explicit reduction of an older reserve.
+            db.execute("""UPDATE control SET paused=0,
+                          space=CASE WHEN json_extract(space,'$.reserve1915')=1 THEN NULL ELSE space END""")
 
     def retry_failed(self, ids=None):
         sql = "UPDATE jobs SET state='pending', error='',progress=NULL,updated=? WHERE state IN ('failed','review')"
@@ -253,16 +258,22 @@ class Review(ValueError):
     """A source or destination requires a user decision."""
 
 
-class LowSpace(Exception):
-    def __init__(self, path, free, need):
-        self.details = dict(path=str(path), free_bytes=free, required_bytes=need)
-        super().__init__("输出磁盘空间不足")
-
-
 def _check_space(path, need):
-    free = shutil.disk_usage(path).free
-    if free < need:
-        raise LowSpace(path, free, need)
+    disk_reserve.check(path, need)
+
+
+def _admit(queue, row, folder, work):
+    _check_space(folder, work)
+    if not disk_reserve.get_gib(folder):
+        return
+    with queue._db() as db:
+        others = db.execute("SELECT destination FROM jobs WHERE state='running' AND id!=?",
+                            (row["id"],)).fetchall()
+    # The queue can overlap authoring with one previous job's assembly.
+    # Reserve a slot only for jobs writing to this same volume.
+    root = disk_reserve.volume(folder)
+    slots = 1 + sum(disk_reserve.volume(other[0]) == root for other in others)
+    disk_reserve.check(folder, work, slots=slots)
 
 
 def _dynamic_label(value):
@@ -414,6 +425,9 @@ def _finish(queue, row, folder, staged, source_identity, output_identity, result
             raise Review("目标位置已有其他文件")
         if not _same(staged, output_identity):
             raise Review("无法找到与验收记录一致的成片")
+        # Staging and publication share a volume: no second video copy.
+        # The existing proof permits a retry without invoking the renderer.
+        disk_reserve.check(dest.parent, disk_reserve.TAIL, configured_only=True)
         _publish(staged, dest)
     if not _same(dest, output_identity):
         raise Review("成片发布后文件身份不符")
@@ -453,21 +467,34 @@ def _disk_guard(path, cancel):
     stopped = threading.Event()
     low = []
     def monitor():
-        while not stopped.wait(5):
+        while not stopped.wait(1):
             try:
                 _check_space(path, GiB)
             except LowSpace as exc:
                 low.append(exc)
                 cancel.set()
                 return
-            except OSError:
-                return  # The exporter will surface a disconnected destination.
+            except (OSError, ValueError) as exc:
+                low.append(exc)
+                cancel.set()
+                return
     monitor_thread = threading.Thread(target=monitor, daemon=True)
     monitor_thread.start()
     try:
         yield
     except Exception as exc:
         if low:
+            # Cleanup can release many GiB of unfinished scratch data. Do not
+            # mistake those same bytes for new headroom and loop on this stage.
+            if isinstance(low[0], LowSpace):
+                failure = low[0].details
+                try:
+                    recovered = shutil.disk_usage(path).free
+                except OSError:
+                    recovered = failure["free_bytes"]
+                failure["required_bytes"] = max(failure["required_bytes"], recovered + GiB)
+                failure["work_bytes"] = failure["required_bytes"] - failure["reserve_bytes"]
+                failure["free_bytes"] = recovered
             raise low[0] from exc
         raise
     finally:
@@ -560,7 +587,7 @@ def _process(queue, row, planner, render, picture_ready):
     dest.parent.mkdir(parents=True, exist_ok=True)
     # A preflight floor, not an estimate of final bitrate or of the full working set.
     # Existing MEL checkpoints live on this same volume and can be reused after a pause.
-    _check_space(dest.parent, max(2 * GiB, min(identity[2], 8 * GiB)))
+    _admit(queue, row, dest.parent, max(2 * GiB, min(identity[2], 8 * GiB)))
     folder = _workspace(queue, row, dest)
     attempt = row["attempts"] + 1
     staged = folder / f"verified-{attempt}.mkv"
@@ -618,12 +645,13 @@ def _run_one(queue, row, planner, render, release):
             else:
                 path = Path(row["destination"]).parent
                 free = shutil.disk_usage(path).free
-                space = dict(path=str(path), free_bytes=free, required_bytes=free + 2 * GiB)
+                reserve = disk_reserve.get_gib(path) * GiB
+                space = LowSpace(path, free, max(free, reserve) + 2 * GiB, reserve=reserve).details
             with queue._db() as db:
                 db.execute("BEGIN IMMEDIATE")
                 previous = json.loads(db.execute("SELECT space FROM control").fetchone()[0] or "{}")
-                if previous.get("path") == space["path"]:
-                    space["required_bytes"] = max(previous["required_bytes"], space["required_bytes"])
+                if previous.get("path") == space["path"] and previous["required_bytes"] > space["required_bytes"]:
+                    space = previous
                 db.execute("UPDATE control SET space=?", (_json(space),))
                 db.execute("UPDATE jobs SET state='pending',error=?,progress=NULL,updated=? WHERE id=?",
                            (str(exc), time.time(), row["id"]))
@@ -677,17 +705,17 @@ def _drain(queue, pool, planner, render, wait_for_space):
         blocked = json.loads(control["space"] or "{}")
         if blocked:
             try:
-                free = shutil.disk_usage(blocked["path"]).free
-            except OSError:
-                free = 0
-            if free < blocked["required_bytes"]:
+                observed = disk_reserve.refresh(blocked, running=bool(active))
+            except (OSError, ValueError):
+                observed = dict(blocked, free_bytes=0)
+            if observed["free_bytes"] < observed["required_bytes"]:
                 if not wait_for_space:
                     return 0
-                if free != blocked.get("free_bytes"):
+                if observed != blocked:
                     # The condition keeps an observation from replacing a newer failure.
                     with queue._db() as db:
                         db.execute("UPDATE control SET space=? WHERE space=?",
-                                   (_json(dict(blocked,free_bytes=free)), control["space"]))
+                                   (_json(observed), control["space"]))
                 wake.wait(5)
                 continue
             with queue._db() as db:

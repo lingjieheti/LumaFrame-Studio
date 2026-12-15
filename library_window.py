@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from export_progress import WAIT_LABELS, Work, byte_text, clock_text, rate_text, work_text
 from glass import ASSETS, Select
 import light_policy
+import disk_reserve
 from library_catalog import scan_library
 from library_runner import LibraryQueue, default_state_path, start_background
 
@@ -116,7 +117,7 @@ class QueueDetails(QPlainTextEdit):
 
 class LibraryWindow(QDialog):
     scanned = Signal(object, str)
-    disk_checked = Signal(str, object)
+    disk_checked = Signal(str, object, object)
     cleaned = Signal(object, str)
     sampled = Signal(int, object, str)
 
@@ -143,6 +144,7 @@ class LibraryWindow(QDialog):
         self.read_error = ""
         self.space_path = ""
         self.space_free = None
+        self.reserve_gib = None
         self.space_time = 0.0
         self.disk_pending = False
         self.captions = []
@@ -356,7 +358,11 @@ class LibraryWindow(QDialog):
         self.notice.hide()
         self.space = self.label()
         self.space.setObjectName("queueSubtle")
-        layout.addWidget(self.space)
+        space_row = QHBoxLayout()
+        space_row.addWidget(self.space, 1)
+        self.reserve_button = self.button("预留空间", self.edit_reserve)
+        space_row.addWidget(self.reserve_button)
+        layout.addLayout(space_row)
 
         self.scanned.connect(self.scan_finished)
         self.disk_checked.connect(self.update_disk)
@@ -469,6 +475,15 @@ class LibraryWindow(QDialog):
         line.addWidget(self.button("浏览…", choose))
         form.addRow(label, line)
         return edit
+
+    def edit_reserve(self):
+        from disk_reserve_ui import edit_reserve
+
+        blocked = (self.state.get("space") or {}).get("path")
+        folder = self.output.text().strip() if self.setup_button.isChecked() else self.space_path
+        if edit_reserve(self, blocked or folder or self.output.text().strip()):
+            self.space_time = 0
+            self.refresh()
 
     def tmdb_credits(self):
         box = QMessageBox(self)
@@ -811,15 +826,20 @@ class LibraryWindow(QDialog):
                 except OSError:
                     pass
                 try:
-                    self.disk_checked.emit(folder, free)
+                    reserve = disk_reserve.get_gib(folder)
+                except (OSError, ValueError):
+                    reserve = None
+                try:
+                    self.disk_checked.emit(folder, free, reserve)
                 except RuntimeError:
                     pass
 
             QThreadPool.globalInstance().start(disk)
 
-    def update_disk(self, folder, free):
+    def update_disk(self, folder, free, reserve):
         self.disk_pending = False
         self.space_path, self.space_free, self.space_time = folder, free, time.monotonic()
+        self.reserve_gib = reserve
         self.show_space()
 
     def show_space(self):
@@ -835,6 +855,11 @@ class LibraryWindow(QDialog):
             text = tr("可用空间 {free}（{path}）", free=byte_text(self.space_free), path=short_path)
         else:
             text = tr("每项开始前检查可用空间。")
+        gib = self.reserve_gib
+        if space:
+            gib = (space.get("reserve_bytes") or space.get("floor_bytes") or 0) // 2**30
+        if gib:
+            text += "  ·  " + tr("预留 {size} GiB", size=gib)
         self.space.setText(text)
 
     def render(self):

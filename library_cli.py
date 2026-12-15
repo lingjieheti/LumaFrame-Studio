@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 
+import disk_reserve
 import light_policy
 from library_catalog import scan_library
 from library_runner import LibraryQueue, default_state_path, start_background
@@ -31,7 +32,18 @@ def main(argv):
     policy = commands.add_parser("light-policy", help=policy_help, description=policy_help)
     policy.add_argument("mode", nargs="?", choices=light_policy.MODES,
                         help="Save the current user's policy across restarts")
+    reserve = commands.add_parser("disk-reserve", help="Show or set extra free space on the destination volume")
+    reserve.add_argument("path", type=Path, help="Drive root or folder on the output volume")
+    reserve.add_argument("gib", type=int, nargs="?", help="GiB to leave free (0 disables the extra reserve)")
     opts = parser.parse_args(argv)
+    if opts.command == "disk-reserve":
+        try:
+            if opts.gib is not None:
+                disk_reserve.set_gib(opts.path, opts.gib)
+            print(json.dumps(dict(path=disk_reserve.volume(opts.path), reserve_gib=disk_reserve.get_gib(opts.path))))
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"{exc}\n")
+        return 0
     if opts.command == "light-policy":
         try:
             if opts.mode is not None:

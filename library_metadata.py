@@ -12,6 +12,7 @@ import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+import disk_reserve
 
 from library_catalog import _redirected, _role, _SEASON, _VIDEO, canonical_library_path, output_relative
 
@@ -211,6 +212,8 @@ def _write_new(target, source=None, data=None):
     """Publish without replacing anything, including when two workers share show art."""
     if os.path.lexists(target):
         return False
+    size = len(data) if source is None else source.stat().st_size
+    disk_reserve.check(target.parent, size + (1 << 20), configured_only=True)
     # Keep the private intermediate on the same volume as the destination.
     with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".lumaframe-sidecar-", delete=False) as tmp:
         temp = Path(tmp.name)
@@ -374,7 +377,7 @@ def organize_metadata(item, *, verified=False, source_root=None, output_root=Non
                 category = "existing"
             report[category].append(relative.as_posix())
             written.add(relative)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, disk_reserve.LowSpace) as exc:
             report["warnings"].append(f"{relative.as_posix()}: {exc}")
 
     def use_nfo(path, tag, numbers=()):

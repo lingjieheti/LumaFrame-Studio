@@ -7,6 +7,10 @@ from string import Formatter
 # Source messages are shared with the engine's Chinese CLI and compatibility callbacks.
 ENGINE_MESSAGES = {
     # Inspection, setup and export errors
+    "输出盘可用空间不足。请释放空间或调低预留值。": (
+        "The output drive cannot maintain the disk space reserve. Free up space or adjust the reserve.",
+        "出力先ドライブの空き容量が不足しています。空き容量を増やすか、確保する容量を変更してください。",
+    ),
     "需要恰好一条主视频轨。含多角度、辅助视频轨或无视频轨的文件目前无法处理。": (
         "Exactly one main video track is required. Multi-angle files and files with additional video tracks or no video track are unsupported.",
         "主映像トラックが1本必要です。マルチアングル、追加の映像トラック、または映像トラックのないファイルには対応していません。",

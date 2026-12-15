@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 import engine
+import disk_reserve
 import soft_pgs
 import soft_streams
 import soft_text
@@ -195,6 +196,7 @@ def _existing(dest, cancel):
 
 
 def _publish(target, data, codec, dest, before, cancel):
+    disk_reserve.check(dest.parent, len(data) + (1 << 20), configured_only=True)
     handle = tempfile.NamedTemporaryFile(dir=dest.parent, prefix=".lf-sub-", suffix=".tmp", delete=False)
     tmp = Path(handle.name)
     try:

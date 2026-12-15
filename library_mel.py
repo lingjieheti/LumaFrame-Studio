@@ -9,6 +9,7 @@ import tempfile
 
 from atomic_json import write_json
 import engine
+import disk_reserve
 import gpu_static
 import picture_cache
 from media_io import file_sha256
@@ -188,6 +189,7 @@ def _render(source, dest, work, mode, progress, cancel, target, sdr_mapping, spe
 
     progress(72, "生成并逐帧核验 MEL 增强层")
     def make_layers(folder, out):
+        disk_reserve.check(work, master.stat().st_size + disk_reserve.GiB, configured_only=True)
         return _run_stage("layers", master, folder / "layers", out, folder, cancel, progress, 74)
     dual, el = _checkpoint(work, "dual", ".hevc", make_layers, cancel, progress, (83, 86))
     if not (el.get("same_picture_structure") and el.get("metadata_roundtrip")
@@ -197,6 +199,8 @@ def _render(source, dest, work, mode, progress, cancel, target, sdr_mapping, spe
 
     engine._check_cancel(cancel)
     progress(87, "封装并回读双层视频、音字幕和章节")
+    disk_reserve.check(work, max(master.stat().st_size, dual.stat().st_size) + disk_reserve.GiB,
+                       configured_only=True)
     with _scratch(work, "mux") as folder:
         candidate = folder / "final.mkv"
         result = _run_stage("mux", master, dual, candidate, folder, cancel, progress, 90)

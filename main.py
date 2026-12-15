@@ -92,7 +92,7 @@ from localization import LANGUAGES, Translator, resolve_language
 
 from encode_policy import nvidia_gpu_name, output_targets, recommended_mode
 
-VERSION = "1.9.15"
+VERSION = "1.9.16"
 REPO = "https://github.com/lingjieheti/LumaFrame-Studio"
 SPONSOR = "https://github.com/lingjieheti/suzerain-save-studio/blob/main/SPONSOR.md"
 TARGETS = {
@@ -483,6 +483,10 @@ class Studio(QMainWindow):
         self.browse.setFixedSize(108, 42)
         self.browse.clicked.connect(self.set_destination)
         pb.addWidget(self.browse)
+        self.reserve_button = GlassButton("预留空间")
+        self.reserve_button.setFixedSize(126, 42)
+        self.reserve_button.clicked.connect(self.edit_reserve)
+        pb.addWidget(self.reserve_button)
         out.addLayout(pb)
         cg.addLayout(out)
         self.hint = label("", "muted")
@@ -769,6 +773,13 @@ class Studio(QMainWindow):
         self.page_host.addWidget(scroll, 1)
         self.stack.addWidget(page)
         return v
+
+    def edit_reserve(self):
+        from disk_reserve_ui import edit_reserve
+
+        if edit_reserve(self, self.path.text()) and self.library_window is not None:
+            self.library_window.space_time = 0
+            self.library_window.refresh()
 
     def open_library(self):
         from library_window import LibraryWindow

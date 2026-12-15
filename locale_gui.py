@@ -2,6 +2,21 @@
 
 
 GUI_MESSAGES = {
+    "预留空间": ("Disk reserve", "空き容量の確保"),
+    "预留 {size} GiB": ("Reserve {size} GiB", "{size} GiB を確保"),
+    "输出磁盘": ("Output drive", "出力先ドライブ"),
+    "至少保留": ("Keep free", "確保する容量"),
+    "可用 {free} GiB": ("{free} GiB free", "空き容量 {free} GiB"),
+    "扣除预留后可用 {size} GiB": ("{size} GiB available after reserve", "確保後に使用できる容量 {size} GiB"),
+    "当前可用空间不足以满足预留值。": ("The drive has less free space than the requested reserve.", "現在の空き容量は設定する確保容量を下回っています。"),
+    "正在读取可用空间…": ("Checking free space…", "空き容量を確認しています…"),
+    "无法读取磁盘容量": ("Drive capacity unavailable", "空き容量を確認できません"),
+    "按磁盘分别保存。设为 0 可取消额外预留。": ("Each drive has its own setting. Enter 0 to remove the extra reserve.", "ドライブごとに保存します。0 にすると追加の容量確保を解除します。"),
+    "空间不足时，片库暂停并保留进度，单片导出和试转停止。": ("If space runs low, the library queue pauses and keeps its progress. Single exports and previews stop.", "空き容量が不足すると、ライブラリは進捗を保存して処理を一時停止します。単体の書き出しと試し変換は停止します。"),
+    "无法读取预留设置。": ("Could not read the disk reserve.", "空き容量の設定を読み取れません。"),
+    "未能保存预留设置，请重试。": ("Could not save the disk reserve. Try again.", "空き容量の設定を保存できませんでした。もう一度お試しください。"),
+    "保存设置": ("Save", "保存"),
+    "放弃更改": ("Cancel", "キャンセル"),
     "片库队列": ("Library queue", "ライブラリキュー"),
     "导入与设置": ("Import and settings", "取り込みと設定"),
     "返回队列": ("Back to queue", "キューに戻る"),

@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 
 import engine
+import disk_reserve
 
 
 def _h264_sample_filter(nearby, run):
@@ -45,8 +46,9 @@ def render_sample(source, destination, mode, progress, cancel, *, target, durati
     if dest.exists():
         raise FileExistsError("试片目标文件已存在。")
     seek = max(0.0, min(duration * 0.35, duration - 6))
-    run = engine._Runner(cancel)
-    with tempfile.TemporaryDirectory(prefix=".lf-sample-", dir=dest.parent) as work:
+    with disk_reserve.watch(dest.parent, cancel) as cancel, \
+            tempfile.TemporaryDirectory(prefix=".lf-sample-", dir=dest.parent) as work:
+        run = engine._Runner(cancel)
         source_data = engine._probe(source, run)
         primary = engine._video(source_data)
         reordered_avc = primary.get("codec_name") == "h264" and primary.get("has_b_frames", 0) > 0

@@ -16,6 +16,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import dovi
+import disk_reserve
 
 
 def _tool(name):
@@ -1136,7 +1137,9 @@ def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_
         t.get("disposition", {}).get("attached_pic") for t in data["streams"]
     ) and not original.get("attachments"):
         raise ValueError("此容器封面无法按原附件保留。")
-    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".hdr-render-") as folder:
+    with disk_reserve.watch(dest.parent, cancel) as cancel, \
+            tempfile.TemporaryDirectory(dir=dest.parent, prefix=".hdr-render-") as folder:
+        run.cancel = cancel
         scratch = Path(folder)
         run.worker_cancel = scratch / "cancel.rtx"
         split_timeline = info["el_index"] is not None
@@ -1499,6 +1502,10 @@ def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_
             language = chapter_streams[0].get("tags", {}).get("language") or "und"
             _chapter_xml(chapter_file, data["chapters"], language)
         container_digest = None
+        # While muxing, the coded stream and the new MKV coexist. For a
+        # container copy the exact size is known before the first write.
+        mux_bytes = before.st_size if copy_container else encoded.stat().st_size
+        disk_reserve.check(dest.parent, mux_bytes + disk_reserve.GiB, configured_only=True)
         if copy_container:
             with muxed.open("xb") as outgoing:
                 container_digest = _hash_container(source, cancel, progress, copy_to=outgoing,
@@ -1656,6 +1663,7 @@ def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_
             after.st_ino, after.st_size, after.st_mtime_ns
         ):
             raise ValueError("片源在导出期间发生了变化，请重新导出。")
+        disk_reserve.check(dest.parent, disk_reserve.TAIL, configured_only=True)
         if os.name == "nt":
             os.rename(muxed, dest)  # Atomic and fails if another job claimed the path.
         else:
