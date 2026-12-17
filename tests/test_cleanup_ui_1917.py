@@ -199,6 +199,8 @@ class CacheControls(unittest.TestCase):
         show.assert_called_once_with(studio)
         queue = library_window.LibraryWindow(self.parent, self.parent.words, settings)
         queue.cache_button.click()
-        show.assert_called_with(queue, self.state)
+        # Windows can expose TEMP as an 8.3 alias. The queue canonicalizes it.
+        show.assert_called_with(queue, self.state.resolve(strict=True))
+        self.assertTrue(self.state.samefile(queue.queue.path))
         self.assertIsNot(queue.cleanup_button, queue.cache_button)
         start.assert_not_called()
