@@ -184,6 +184,33 @@ class CacheControls(unittest.TestCase):
             dialog.reject()
 
     def test_both_buttons_use_correct_scope_and_leave_queue_alone(self):
+        self._assert_button_scopes()
+
+    def test_queue_cleanup_canonicalizes_short_temp_alias(self):
+        folder = self.temp.resolve(strict=True) / "Queue database with spaces"
+        folder.mkdir()
+        alias = folder
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            short = ctypes.WinDLL("kernel32").GetShortPathNameW
+            short.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+            short.restype = wintypes.DWORD
+            buf = ctypes.create_unicode_buffer(32768)
+            if 0 < short(str(folder), buf, len(buf)) < len(buf):
+                alias = Path(buf.value)
+        if alias == folder:
+            # Volumes without 8.3 names still need a distinct spelling of the same path.
+            (folder / "existing").mkdir()
+            alias = folder / "existing" / ".."
+        self.assertNotEqual(alias, folder)
+        self.assertTrue(alias.samefile(folder))
+        self.state = alias / "test.sqlite3"
+        self._assert_button_scopes()
+        self.assertTrue(self.state.samefile(folder / "test.sqlite3"))
+
+    def _assert_button_scopes(self):
         settings = QSettings(str(self.temp / "prefs.ini"), QSettings.IniFormat)
         settings.setValue("uiLanguage", "zh-CN")
         show = self.enterContext(patch.object(ui, "show_cleanup", return_value=False))

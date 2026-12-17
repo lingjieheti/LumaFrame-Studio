@@ -182,12 +182,14 @@ py -3.12 -m venv .venv
 
 构建亮度加速组件需要支持 AVX2 编译的 MinGW-w64 GCC。运行 `.\.venv\Scripts\python.exe tools/build_light.py` 获取校验过的共享库并编译。直接从源码运行时可跳过此步，使用原有测量流程。
 
-Windows 安装包使用 Inno Setup 6。可先运行桌面冒烟检查，再打包。
+Windows 安装包使用 Inno Setup 6。打包前可以在本机运行与 Windows CI 相同的编译、桌面冒烟和单元测试。
 
 ```powershell
-.\.venv\Scripts\python.exe tests/test_desktop.py
+.\.venv\Scripts\python.exe tools/windows_smoke.py
 .\tools\build.ps1 -Python (Resolve-Path .\.venv\Scripts\python.exe).Path -InnoCompiler "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 ```
+
+检查会隔离临时目录、片库和应用配置，并将 Windows 短路径还原为完整路径。仅当测试自己的临时文件遇到 Windows 共享或锁定冲突时，才会换一个临时目录重跑该阶段一次。首次异常会留在日志里。断言不符、外部文件被占用、未发现测试或重跑仍失败时，检查会报错。可在命令后加 `desktop` 或 `suite` 单独复测。
 
 命令行可通过同一处理引擎运行。需要跟踪批量任务时，可选用 `--progress-file live.json`，读取其中的进度、速度和预计剩余秒数。剩余时间处于估算中时为 `null`。输出文件、进度和验收结果分别使用新文件名。
 
