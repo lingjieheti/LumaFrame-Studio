@@ -362,6 +362,8 @@ class LibraryWindow(QDialog):
         space_row.addWidget(self.space, 1)
         self.reserve_button = self.button("预留空间", self.edit_reserve)
         space_row.addWidget(self.reserve_button)
+        self.cache_button = self.button("清理缓存", self.open_cache_cleanup)
+        space_row.addWidget(self.cache_button)
         layout.addLayout(space_row)
 
         self.scanned.connect(self.scan_finished)
@@ -482,6 +484,13 @@ class LibraryWindow(QDialog):
         blocked = (self.state.get("space") or {}).get("path")
         folder = self.output.text().strip() if self.setup_button.isChecked() else self.space_path
         if edit_reserve(self, blocked or folder or self.output.text().strip()):
+            self.space_time = 0
+            self.refresh()
+
+    def open_cache_cleanup(self):
+        from cache_cleanup_ui import show_cleanup
+
+        if show_cleanup(self, self.queue.path):
             self.space_time = 0
             self.refresh()
 

@@ -92,7 +92,7 @@ from localization import LANGUAGES, Translator, resolve_language
 
 from encode_policy import nvidia_gpu_name, output_targets, recommended_mode
 
-VERSION = "1.9.16"
+VERSION = "1.9.17"
 REPO = "https://github.com/lingjieheti/LumaFrame-Studio"
 SPONSOR = "https://github.com/lingjieheti/suzerain-save-studio/blob/main/SPONSOR.md"
 TARGETS = {
@@ -487,6 +487,10 @@ class Studio(QMainWindow):
         self.reserve_button.setFixedSize(126, 42)
         self.reserve_button.clicked.connect(self.edit_reserve)
         pb.addWidget(self.reserve_button)
+        self.cache_button = GlassButton("清理缓存")
+        self.cache_button.setFixedSize(126, 42)
+        self.cache_button.clicked.connect(self.open_cache_cleanup)
+        pb.addWidget(self.cache_button)
         out.addLayout(pb)
         cg.addLayout(out)
         self.hint = label("", "muted")
@@ -778,6 +782,13 @@ class Studio(QMainWindow):
         from disk_reserve_ui import edit_reserve
 
         if edit_reserve(self, self.path.text()) and self.library_window is not None:
+            self.library_window.space_time = 0
+            self.library_window.refresh()
+
+    def open_cache_cleanup(self):
+        from cache_cleanup_ui import show_cleanup
+
+        if show_cleanup(self) and self.library_window is not None:
             self.library_window.space_time = 0
             self.library_window.refresh()
 

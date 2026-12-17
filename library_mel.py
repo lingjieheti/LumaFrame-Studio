@@ -12,6 +12,7 @@ import engine
 import disk_reserve
 import gpu_static
 import picture_cache
+from cache_cleanup import finish_layers
 from media_io import file_sha256
 from library_catalog import canonical_library_path
 from mel import base, layers, mux
@@ -225,12 +226,7 @@ def _render(source, dest, work, mode, progress, cancel, target, sdr_mapping, spe
     # pair once, keeping the ownership receipt if cleanup is still deferred.
     cleaned = (cache is None or cache.release()) and not any(
         (work / name).exists() for name in ("picture.json", "picture.hevc"))
-    names = ("base.mkv", "base.json", "dual.hevc", "dual.json")
-    for name in names + (("source.json",) if cleaned else ()):
-        try:
-            (work / name).unlink(missing_ok=True)
-        except OSError:
-            pass  # Publication has already succeeded.
+    finish_layers(owner, binding, bl["frame_count"], picture_released=cleaned)
     progress(100, "4K 双层杜比成片已验收")
     return result
 

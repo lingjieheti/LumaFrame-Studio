@@ -2,6 +2,48 @@
 
 
 GUI_MESSAGES = {
+    "清理缓存": ("Clean cache", "キャッシュ整理"),
+    "可清理的缓存": ("Removable cache files", "削除できるキャッシュ"),
+    "画面缓存": ("Picture cache", "映像キャッシュ"),
+    "基础层缓存": ("Base layer", "基本レイヤー"),
+    "双层封装缓存": ("Dual-layer stream", "二層ストリーム"),
+    "中断的试转": ("Interrupted preview", "中断した試し変換"),
+    "中断的导出": ("Interrupted export", "中断した書き出し"),
+    "导入队列缓存": ("Imported queue", "移行キュー"),
+    "临时文件": ("Temporary files", "一時ファイル"),
+    "重新扫描": ("Scan again", "再スキャン"),
+    "保留原片、成片、字幕和可续跑的缓存。": (
+        "Originals, finished videos, subtitles and caches for resuming work are kept.",
+        "元の動画、完成した動画、字幕、再開に必要なキャッシュは残します。"),
+    "缓存类型": ("Cache type", "種類"),
+    "文件路径": ("File path", "ファイルパス"),
+    "大小": ("Size", "サイズ"),
+    "全选": ("Select all", "すべて選択"),
+    "取消全选": ("Clear selection", "選択解除"),
+    "关闭": ("Close", "閉じる"),
+    "清理所选": ("Clean selected", "選択分を削除"),
+    "正在复核所选缓存…": ("Checking selected files…", "選択したファイルを確認中…"),
+    "正在扫描缓存…": ("Scanning cache…", "キャッシュをスキャン中…"),
+    "正在清理，请稍候。": ("Cleaning up, please wait.", "削除しています。しばらくお待ちください。"),
+    "扫描不会删除任何文件。": ("Scanning does not delete files.", "スキャンではファイルを削除しません。"),
+    "清理未完成": ("Cleanup incomplete", "削除が完了しませんでした"),
+    "扫描未完成": ("Scan incomplete", "スキャンが完了しませんでした"),
+    "请检查磁盘和文件权限，然后重新扫描。": (
+        "Check the drive and file permissions, then scan again.", "ドライブとアクセス権を確認してもう一度スキャンしてください。"),
+    "已释放 {size}": ("Freed {size}", "{size} を解放しました"),
+    "已删除 {files} 个文件，跳过 {skipped} 项。": (
+        "{files} files deleted · {skipped} items skipped", "{files} ファイルを削除、{skipped} 件をスキップしました。"),
+    "没有可清理的缓存": ("No cache to clean", "削除できるキャッシュはありません"),
+    "未发现可安全删除的临时文件。": (
+        "No temporary files can be safely removed.", "安全に削除できる一時ファイルはありません。"),
+    "{files} 个文件，预计可释放 {size}": ("{files} files · {size} to reclaim", "{files} ファイル · 約 {size} を解放可能"),
+    "已选 {files} 个文件 · {size}": ("{files} files selected · {size}", "{files} ファイルを選択 · {size}"),
+    "永久删除所选的 {files} 个缓存文件（{size}）？": (
+        "Permanently delete {files} selected cache files ({size})?", "選択したキャッシュ {files} ファイル（{size}）を完全に削除しますか？"),
+    "此操作无法撤销。已变化或正在使用的缓存会跳过。": (
+        "This cannot be undone. Files that have changed or are in use will be skipped.",
+        "この操作は取り消せません。変更されたファイルや使用中のファイルはスキップします。"),
+    "永久删除": ("Delete permanently", "完全に削除"),
     "预留空间": ("Disk reserve", "空き容量の確保"),
     "预留 {size} GiB": ("Reserve {size} GiB", "{size} GiB を確保"),
     "输出磁盘": ("Output drive", "出力先ドライブ"),

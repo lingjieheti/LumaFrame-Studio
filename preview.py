@@ -3,7 +3,7 @@
 from fractions import Fraction
 import json
 from pathlib import Path
-import tempfile
+import cache_sessions
 
 import engine
 import disk_reserve
@@ -47,7 +47,7 @@ def render_sample(source, destination, mode, progress, cancel, *, target, durati
         raise FileExistsError("试片目标文件已存在。")
     seek = max(0.0, min(duration * 0.35, duration - 6))
     with disk_reserve.watch(dest.parent, cancel) as cancel, \
-            tempfile.TemporaryDirectory(prefix=".lf-sample-", dir=dest.parent) as work:
+            cache_sessions.temporary(dest.parent, "preview") as work:
         run = engine._Runner(cancel)
         source_data = engine._probe(source, run)
         primary = engine._video(source_data)

@@ -15,6 +15,7 @@ from collections import Counter, deque
 from fractions import Fraction
 from pathlib import Path
 
+import cache_sessions
 import dovi
 import disk_reserve
 
@@ -1138,7 +1139,7 @@ def render(path, destination, mode, progress, cancel, *, target="preserve", sdr_
     ) and not original.get("attachments"):
         raise ValueError("此容器封面无法按原附件保留。")
     with disk_reserve.watch(dest.parent, cancel) as cancel, \
-            tempfile.TemporaryDirectory(dir=dest.parent, prefix=".hdr-render-") as folder:
+            cache_sessions.temporary(dest.parent, "temporary") as folder:
         run.cancel = cancel
         scratch = Path(folder)
         run.worker_cancel = scratch / "cancel.rtx"

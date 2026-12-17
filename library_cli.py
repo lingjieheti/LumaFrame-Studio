@@ -25,6 +25,8 @@ def main(argv):
     add.add_argument("--organize-folders", action="store_true",
                      help="Name output folders from identified local NFO titles and years")
     commands.add_parser("status", help="Print a JSON queue snapshot")
+    cleanup = commands.add_parser("cleanup", help="Preview cache cleanup (no changes by default)")
+    cleanup.add_argument("--apply", metavar="ID", nargs="+", help="Remove only these IDs from a previous preview")
     commands.add_parser("pause", help="Finish active work before pausing")
     commands.add_parser("resume", help="Start or resume the background worker")
     commands.add_parser("retry", help="Requeue failed items for another attempt")
@@ -36,6 +38,20 @@ def main(argv):
     reserve.add_argument("path", type=Path, help="Drive root or folder on the output volume")
     reserve.add_argument("gib", type=int, nargs="?", help="GiB to leave free (0 disables the extra reserve)")
     opts = parser.parse_args(argv)
+    if opts.command == "cleanup":
+        import cache_cleanup
+        import sqlite3
+        try:
+            if opts.apply:
+                result = cache_cleanup.clean(opts.apply, opts.state)
+            else:
+                items = cache_cleanup.scan(opts.state)
+                result = dict(items=items, files=sum(x["files"] for x in items),
+                              bytes=sum(x["bytes"] for x in items))
+            print(json.dumps(result))
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            parser.exit(1, f"{exc}\n")
+        return 0
     if opts.command == "disk-reserve":
         try:
             if opts.gib is not None:
