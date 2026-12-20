@@ -7,7 +7,7 @@ import re
 import tempfile
 
 from dovi import find_dovi_tool, prepare_rpu
-from neural import SHADER, filter_path
+from neural import SHADER, filter_path, vulkan_init_args
 
 
 def validate_profile5(stream):
@@ -123,7 +123,6 @@ def decode_profile5_filter(iw, ih, tw, th, *, neural=False, output_rgb=False):
     iw, ih, tw, th = map(int, (iw, ih, tw, th))
     if min(iw, ih, tw, th) <= 0:
         raise ValueError("P5 画面尺寸无效。")
-    init = ["-init_hw_device", "vulkan=lf:,vendor_id=0x10de", "-filter_hw_device", "lf"]
     common = (
         "color_primaries=bt2020:color_trc=smpte2084:"
         "tonemapping=clip:inverse_tonemapping=0:peak_detect=0:deband=0:upscaler=spline36:"
@@ -144,4 +143,4 @@ def decode_profile5_filter(iw, ih, tw, th, *, neural=False, output_rgb=False):
     else:
         graph = f"libplacebo=w={tw}:h={th}:apply_dolbyvision=1:{output}:{common}"
     downloaded = "gbrp16le" if output_rgb else "yuv420p10le"
-    return init, "hwupload," + graph + ",hwdownload,format=" + downloaded
+    return vulkan_init_args(), "hwupload," + graph + ",hwdownload,format=" + downloaded

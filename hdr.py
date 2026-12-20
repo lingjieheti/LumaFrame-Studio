@@ -8,7 +8,7 @@ from array import array
 from functools import lru_cache
 from pathlib import Path
 
-from neural import ROOT, SHADER, filter_path, gpu_filter
+from neural import ROOT, SHADER, filter_path, gpu_filter, vulkan_init_args
 
 
 @lru_cache(maxsize=4)
@@ -216,7 +216,7 @@ def _measure_scenes(ffmpeg, base_file, work_dir, run, active_area, expected_fram
     # planes to signalstats. mergeplanes creates fresh frames without scene tags.
     # gbrp stores G (minimum), B (mean), R (maximum), in that order.
     measurement_shader = ROOT / "shaders" / "Measure_MaxRGB.glsl"
-    init = ["-init_hw_device", "vulkan=lf:,vendor_id=0x10de", "-filter_hw_device", "lf"]
+    init = vulkan_init_args()
     vf = (
         "[measure]hwupload,"
         "libplacebo=w=ceil(iw/8):h=ceil(ih/8):format=gbrp16le:"
