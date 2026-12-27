@@ -77,6 +77,41 @@ def bloom(p, rect, cx, cy, radius, color):
     p.fillRect(rect, glow)
 
 
+def lens_edge(p, rect, radius, dark, strength=1.0):
+    """Opposing glints, a dark contact edge, and a soft inner reflection."""
+    p.save()
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(11, 21, 65, int((78 if dark else 37) * strength)), 1))
+    p.drawPath(rounded(rect, radius))
+    inset = rect.adjusted(.8, .8, -.8, -.8)
+    if not inset.isEmpty():
+        edge = rounded(inset, max(0, radius - .8))
+        g = QLinearGradient(inset.topLeft(), inset.bottomRight())
+        for at, alpha in ((0, 255), (.18, 156), (.48, 24), (.78, 82), (1, 216)):
+            g.setColorAt(at, QColor(244, 251, 255, round(alpha * strength * (.56 if dark else 1))))
+        p.setPen(QPen(QBrush(g), 1.1))
+        p.drawPath(edge)
+        p.setClipPath(edge, Qt.IntersectClip)
+        light = QLinearGradient(inset.topLeft(), inset.bottomLeft())
+        fade = min(.22, 7 / inset.height())
+        for at, alpha in ((0, 72), (fade, 0), (1 - fade, 0), (1, 40)):
+            light.setColorAt(at, QColor(238, 248, 255, round(alpha * strength * (.42 if dark else 1))))
+        p.fillRect(inset, light)
+    p.restore()
+
+
+def lift(p, path, dark, strength=1.0):
+    """A short falloff for controls, without a live blur effect on their text."""
+    for offset, alpha in ((2.5, 10), (1.6, 15), (.8, 20)):
+        p.fillPath(path.translated(0, offset), QColor(7, 17, 57, round(alpha * strength * (1.6 if dark else 1))))
+
+
+def motion_allowed(widget):
+    win = widget.window()
+    return (not opaque(win) and getattr(win, "allow_motion", True)
+            and widget.style().styleHint(QStyle.SH_Widget_Animate, None, widget))
+
+
 def ink(p, name, x, y, color):
     p.save()
     p.translate(x, y)
@@ -174,11 +209,13 @@ class GlassButton(QPushButton):
         self._hover = value
         self.update()
 
+    def stop_motion(self):
+        self._transition.stop()
+        self._set_hover(float(self.isEnabled() and self.underMouse()))
+
     def _animate_hover(self, target):
         self._transition.stop()
-        win = self.window()
-        if (opaque(win) or not getattr(win, "allow_motion", True)
-                or not self.style().styleHint(QStyle.SH_Widget_Animate, None, self)):
+        if not motion_allowed(self):
             self._set_hover(target)
             return
         self._transition.setStartValue(self._hover)
@@ -197,7 +234,7 @@ class GlassButton(QPushButton):
         self._animate_hover(0.0)
 
     def mouseMoveEvent(self, event):
-        if self.isEnabled() and not opaque(self.window()) and getattr(self.window(), "allow_motion", True):
+        if self.isEnabled() and motion_allowed(self):
             self._light = event.position()
             self.update()
         super().mouseMoveEvent(event)
@@ -225,15 +262,15 @@ class GlassButton(QPushButton):
         hover = self._hover if enabled else 0
         nav, hero, primary = self.role == "nav", self.role == "hero", self.role == "primary"
         rect = QRectF(self.rect()).adjusted(2.5, 2.5 + int(down), -2.5, -3.5)
-        radius = 9 if nav else 10
+        radius = min(rect.height(), rect.width()) / 2
         path = rounded(rect, radius)
         text = "#d7e3f4" if dark else "#2c3e57"
         if primary or hero:
             text = "#ffffff"
         if self.selected:
-            text = "#a5d3ff" if dark else "#174eab"
+            text = "#d8ebff" if dark else "#103f9e"
         if not enabled:
-            text = "#aaadbc" if dark else "#666b80"
+            text = "#c5cce0" if hero else ("#abb6ce" if dark else "#59667d")
         density = max(0, min(100, getattr(win, "density", 45)))
         if not nav or self.selected or hover:
             if solid:
@@ -249,25 +286,25 @@ class GlassButton(QPushButton):
                 p.setPen(QPen(QColor("#666b82" if dark else "#a4a9bc"), 1))
                 p.drawPath(path)
             elif nav:
-                # Rows sit inside the glass sidebar. Selection is a thin ink wash.
-                if self.selected:
-                    p.fillPath(path, gradient(rect, [(0, "#cc214777" if dark else "#ecd3e5ff"),
-                                                     (1, "#ae203a58" if dark else "#c7e3efff")]))
-                    rim(p, path, rect, .19)
-                elif hover:
-                    p.fillPath(path, QColor(198, 199, 232, round(30 * hover)))
+                # The rail paints a single continuous selection under the native buttons.
+                if hover and not self.selected:
+                    p.fillPath(path, QColor(205, 223, 255, round((32 if dark else 92) * hover)))
             else:
                 self._paint_lens(p, rect, path, radius, dark, density, enabled, hero, primary)
             if hover and enabled:
                 p.save()
                 p.setClipPath(path)
-                if solid or not getattr(win, "allow_motion", True):
+                if not motion_allowed(self):
                     p.fillPath(path, QColor(120, 128, 168, round(28 * hover)))
                 else:
-                    light = QRadialGradient(self._light, max(58, rect.width() * .70))
-                    light.setColorAt(0, QColor(255, 255, 255, round((24 if hero else 48) * hover)))
+                    light = QRadialGradient(self._light, max(44, rect.width() * .58))
+                    light.setColorAt(0, QColor(255, 255, 255, round((18 if hero or primary or dark else 54) * hover)))
                     light.setColorAt(1, QColor(255, 255, 255, 0))
                     p.fillRect(rect, light)
+                    light.setColorAt(0, QColor(255, 255, 255, round(205 * hover)))
+                    p.setPen(QPen(QBrush(light), 2))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawPath(path)
                 p.restore()
         if down:
             p.fillPath(path, QColor(14, 17, 44, 37))
@@ -301,87 +338,175 @@ class GlassButton(QPushButton):
         p.drawText(QRectF(start, 0, width + 2, self.height()), Qt.AlignLeft | Qt.AlignVCenter, label)
 
     def _paint_lens(self, p, rect, path, radius, dark, density, enabled, hero, primary):
-        if not self.isDown():
-            p.fillPath(path.translated(0, 1.5), QColor(12, 16, 46, 29 if enabled else 13))
+        if enabled and not self.isDown():
+            lift(p, path, dark, 1 if primary or hero else .55)
         brightness = 1.0
         if hero and isinstance(self.parentWidget(), Stage):
             p.save()
             p.setClipPath(path)
             brightness = self.parentWidget().sample_glass(p, self)
             p.restore()
-        if not enabled:
-            stops = [(0, "#d427354a"), (1, "#c5243348")] if dark else [(0, "#def0f4f9"), (1, "#dde3eaf4")]
-        elif hero:
+        if hero:
             # Neutral smoke keeps the label legible over snow, subtitles and white video frames.
-            p.fillPath(path, QColor(16, 23, 49, int(114 + brightness * 91) + density // 7))
-            stops = [(0, "#3cffffff"), (.46, "#1ac2d9ff"), (1, "#307b94d0")]
+            p.fillPath(path, QColor(11, 17, 42, int(82 + brightness * 127) + density // 6))
+            stops = [(0, "#44d4ecff"), (.53, "#24598ed2"), (1, "#458e8aff")]
+        elif not enabled:
+            stops = [(0, "#8827324a"), (1, "#99304760")] if dark else [(0, "#99f0f4ff"), (1, "#88d5e3f9")]
         elif primary:
-            stops = [(0, "#296bd8"), (.5, "#215fcf"), (1, "#1e53bd")]
+            stops = [(0, "#1569dd"), (.45, "#2351d4"), (1, "#5432c9")]
         else:
-            stops = ([(0, "#d02e415c"), (.5, "#b2253449"), (1, "#c4223046")] if dark else
-                     [(0, "#f8ffffff"), (.56, "#e6f9fbfe"), (1, "#d3edf3fb")])
+            stops = ([(0, "#87485e81"), (.5, "#70465a80"), (1, "#75464476")] if dark else
+                     [(0, "#cdffffff"), (.56, "#75fffaff"), (1, "#8adeebff")])
         p.fillPath(path, gradient(rect, stops))
         if not hero and not primary and enabled:
             p.fillPath(path, QColor(45, 48, 65, density // 2) if dark else QColor(250, 251, 255, density))
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(16, 20, 51, 60 if dark else 27), 1))
-        p.drawPath(path)
-        edge = rect.adjusted(.65, .65, -.65, -.65)
-        rim(p, rounded(edge, radius - .65), edge, .68 if hero else (.34 if enabled else .16))
+        lens_edge(p, rect, radius, dark or primary, 1 if enabled else .38)
 
 
 class Material(QWidget):
-    def paintEvent(self, event):
-        p = QPainter(self)
-        r = QRectF(self.rect())
+    """A static, low-resolution light field shared by the window and its lenses."""
+
+    def __init__(self):
+        super().__init__()
+        self._field = QPixmap()
+        self._key = None
+
+    def light_field(self):
         win = self.window()
         dark = getattr(win, "dark", False)
+        stage = getattr(win, "stage", None)
+        texture = getattr(stage, "frosted", None)
+        key = (dark, texture.cacheKey() if texture is not None else None)
+        if key == self._key:
+            return self._field
+        field = QPixmap(480, 320)
+        p = QPainter(field)
+        r = QRectF(field.rect())
+        colors = ("#142448", "#11182e", "#19142d") if dark else ("#d5e6fc", "#edf2ff", "#e6defb")
+        p.fillRect(r, gradient(r, list(zip((0, .52, 1), colors))))
+        if texture is not None and not texture.isNull():
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            p.setOpacity(.14 if dark else .09)
+            diffuse = texture.scaled(9, 6, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            p.drawPixmap(r, diffuse, QRectF(diffuse.rect()))
+            p.setOpacity(1)
+        # Broad pools of colour stay behind the controls. No timed background repaints.
+        bloom(p, r, .05, .12, 185, QColor(81, 156, 255, 92 if dark else 105))
+        bloom(p, r, .32, -.08, 146, QColor(82, 224, 255, 52 if dark else 92))
+        bloom(p, r, .92, .03, 210, QColor(138, 109, 255, 85 if dark else 104))
+        bloom(p, r, -.04, .77, 160, QColor(140, 96, 255, 105 if dark else 116))
+        bloom(p, r, .78, 1.09, 190, QColor(65, 163, 255, 110 if dark else 123))
+        # Bend the light around the left edge and the base of the workspace.
+        for x, y, radius in ((-90, 26, 215), (412, 555, 329)):
+            curve = QRadialGradient(x, y, radius)
+            for at, alpha in ((0, 0), (.58, 0), (.78, 15), (.94, 66), (.972, 98), (.98, 31), (1, 0)):
+                curve.setColorAt(at, QColor(96, 174, 255, alpha // 2) if dark else QColor(255, 255, 255, alpha))
+            p.fillRect(r, curve)
+        crescent = QRadialGradient(35, 435, 238)
+        for at, color in ((0, "#002830ee"), (.71, "#004e4bea"), (.90, "#395147ea"),
+                          (.966, "#587086fb"), (.993, "#50b7ecff"), (1, "#00b7ecff")):
+            crescent.setColorAt(at, QColor(color))
+        p.fillRect(r, crescent)
+        p.end()
+        self._field, self._key = field, key
+        return field
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        win = self.window()
         if opaque(win):
-            p.fillRect(r, QColor("#0e1622" if dark else "#f3f6fa"))
+            p.fillRect(self.rect(), QColor("#0e1622" if win.dark else "#f3f6fa"))
             return
-        stops = ([(0, "#101c2b"), (.52, "#0c131f"), (1, "#101926")] if dark else
-                 [(0, "#e6eef9"), (.5, "#f5f8fc"), (1, "#eef3fb")])
-        p.fillRect(r, gradient(r, stops))
-        bloom(p, r, .03, .06, r.width() * .46, QColor(113, 161, 233, 23 if dark else 46))
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.drawPixmap(self.rect(), self.light_field())
+
+
+def panel(p, widget, rect, radius, *, dock=False):
+    win = widget.window()
+    dark = getattr(win, "dark", False)
+    path = rounded(rect, radius)
+    if opaque(win):
+        p.fillPath(path, QColor("#192637" if dark else "#f9faff"))
+        p.setPen(QPen(QColor("#50586c" if dark else "#c5cddd"), 1))
+        p.drawPath(path)
+        return
+    lift(p, path, dark, .75)
+    p.save()
+    p.setClipPath(path)
+    root = getattr(win, "root", None)
+    if isinstance(root, Material):
+        # Sample only the local light field. Compress an extra strip into the
+        # bevel to refract its colour without grabbing the desktop or video.
+        field = root.light_field()
+        pos = widget.mapTo(root, widget.rect().topLeft())
+        sx = field.width() / max(1, root.width())
+        sy = field.height() / max(1, root.height())
+        region = QRectF(pos.x() * sx, pos.y() * sy, widget.width() * sx, widget.height() * sy)
+        p.drawPixmap(rect, field, region)
+        for inset, shift in ((8, 5), (4, 12), (2, 19)):
+            p.save()
+            inner = rounded(rect.adjusted(inset, inset, -inset, -inset), radius - inset)
+            p.setClipPath(path.subtracted(inner), Qt.IntersectClip)
+            p.drawPixmap(rect, field, region.adjusted(shift * sx, shift * sy, -shift * sx, -shift * sy))
+            p.restore()
+    density = min(100, max(0, getattr(win, "density", 45)))
+    tint = QColor("#101a33" if dark else "#fbfcff")
+    tint.setAlpha((72 if dark else 55) + density + (23 if dock else 0))
+    p.fillPath(path, tint)
+    bloom(p, rect, .03, .01, min(240, rect.width()), QColor(228, 242, 255, 24 if dark else 111))
+    bloom(p, rect, .96, .95, min(168, rect.width()), QColor(176, 207, 255, 18 if dark else 50))
+    p.restore()
+    lens_edge(p, rect, radius, dark, .86)
 
 
 class Rail(QWidget):
+    def __init__(self):
+        super().__init__()
+        self._active = None
+        self._slide = QVariantAnimation(self)
+        self._slide.setDuration(205)
+        self._slide.setEasingCurve(QEasingCurve.OutCubic)
+        self._slide.valueChanged.connect(self._update_selection)
+
+    def _update_selection(self, _value):
+        self.update()
+
+    def stop_motion(self):
+        self._slide.stop()
+        self.update()
+
+    def select(self, button):
+        if self._active is button:
+            return
+        previous = self._active
+        y = self._slide.currentValue() if self._slide.state() == QVariantAnimation.Running else None
+        self._slide.stop()
+        self._active = button
+        if previous is not None and self.isVisible() and motion_allowed(self):
+            self._slide.setStartValue(float(previous.y() if y is None else y))
+            self._slide.setEndValue(float(button.y()))
+            self._slide.start()
+        self.update()
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         win = self.window()
-        dark, solid = getattr(win, "dark", False), opaque(win)
         r = QRectF(self.rect()).adjusted(3.5, 2.5, -3.5, -4.5)
-        path = rounded(r, 17)
-        if solid:
-            p.fillPath(path, QColor("#152235" if dark else "#f8f9fd"))
-            p.setPen(QPen(QColor("#505365" if dark else "#c9cedc"), 1))
-            p.drawPath(path)
+        panel(p, self, r, 26)
+        if self._active is None or opaque(win):
             return
-        # Sample a diffuse strip of the current artwork. A vertical falloff keeps
-        # the navigation calm when a saturated video replaces the preview.
-        p.fillPath(path.translated(0, 2.5), QColor(15, 24, 54, 32 if dark else 17))
-        p.save()
-        p.setClipPath(path)
-        stage = getattr(win, "stage", None)
-        if stage is not None and not stage.frosted.isNull():
-            tex = stage.frosted
-            p.setOpacity(.18 if dark else .21)
-            p.drawPixmap(r, tex, QRectF(tex.width() * .39, 0, tex.width() * .42, tex.height()))
-            p.setOpacity(1)
-        fill = ([(0, "#b51e3048"), (.48, "#b81a2738"), (1, "#c219283d")] if dark else
-                [(0, "#dcffffff"), (.55, "#cdf8fbff"), (1, "#b9ebf3ff")])
-        p.fillRect(r, gradient(r, fill))
-        density = max(0, min(100, getattr(win, "density", 45)))
-        p.fillPath(path, QColor(20, 31, 47, int(density * 1.9)) if dark else
-                   QColor(246, 248, 255, int(density * 1.9)))
-        bloom(p, r, 0, .02, r.width() * 1.25, QColor(212, 234, 255, 20 if dark else 52))
-        p.restore()
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(25, 29, 61, 72 if dark else 32), 1))
-        p.drawPath(path)
-        edge = r.adjusted(.65, .65, -.65, -.65)
-        rim(p, rounded(edge, 16.4), edge, .26 if dark else .78)
+        dark = win.dark
+        pill = QRectF(self._active.geometry()).adjusted(2.5, 2.5, -2.5, -3.5)
+        if self._slide.state() == QVariantAnimation.Running and motion_allowed(self):
+            pill.moveTop(self._slide.currentValue() + 2.5)
+        radius = pill.height() / 2
+        path = rounded(pill, radius)
+        lift(p, path, dark, .52)
+        stops = ([(0, "#be295c9d"), (.56, "#8e3c5890"), (1, "#985450a6")] if dark else
+                 [(0, "#c6eaf9ff"), (.56, "#b49bc9ff"), (1, "#abaeafff")])
+        p.fillPath(path, gradient(pill, stops))
+        lens_edge(p, pill, radius, dark)
 
 
 class ExportDock(QWidget):
@@ -389,50 +514,24 @@ class ExportDock(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         r = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -3.5)
-        if r.isEmpty():
-            return
-        radius = min(14., r.height() / 2, r.width() / 2)
-        surface = rounded(r, radius)
-        win = self.window()
-        dark = getattr(win, "dark", False)
-        if opaque(win):
-            p.fillPath(surface, QColor("#192637" if dark else "#f9faff"))
-            p.setPen(QPen(QColor("#50586c" if dark else "#c5cddd"), 1))
-            p.drawPath(surface)
-            return
+        if not r.isEmpty():
+            panel(p, self, r, min(24., r.height() / 2, r.width() / 2), dock=True)
 
-        p.fillPath(surface.translated(0, 1.75), QColor(16, 24, 54, 55 if dark else 22))
-        p.save()
-        p.setClipPath(surface)
-        # Borrow diffuse colour from the preview's existing thumbnail, at low
-        # opacity so even very dark or saturated footage stays behind the type.
-        stage = getattr(win, "stage", None)
-        texture = getattr(stage, "frosted", None)
-        if texture is not None and not texture.isNull():
-            p.setRenderHint(QPainter.SmoothPixmapTransform)
-            p.setOpacity(.26 if dark else .31)
-            source = QRectF(0, texture.height() * .36, texture.width(), texture.height() * .28)
-            p.drawPixmap(r, texture, source)
-            p.setOpacity(1.)
-        stops = ([(0, "#ca243855"), (.43, "#e3162333"), (1, "#cc1c3046")] if dark else
-                 [(0, "#dcf1f7ff"), (.44, "#ebffffff"), (1, "#d5e8f1ff")])
-        p.fillRect(r, gradient(r, stops))
-        density = max(0, min(100, getattr(win, "density", 45)))
-        p.fillRect(r, QColor(20, 33, 50, density) if dark else QColor(249, 250, 255, density))
-        # A narrow highlight at the rim separates the floating control surface
-        # without laying a bright reflection across the progress text.
-        sheen = QLinearGradient(r.topLeft(), QPointF(r.left(), r.top() + min(28., r.height() * .4)))
-        sheen.setColorAt(0, QColor(246, 252, 255, 10 if dark else 80))
-        sheen.setColorAt(1, QColor(240, 248, 255, 0))
-        p.fillRect(r, sheen)
-        p.restore()
-        p.setPen(QPen(QColor(16, 21, 47, 94 if dark else 42), 1))
-        p.drawPath(surface)
-        inner = r.adjusted(.85, .85, -.85, -.85)
-        if not inner.isEmpty():
-            rim(p, rounded(inner, max(0., radius - .85)), inner, .28 if dark else .86)
+
+class Metrics(QWidget):
+    """Keep hairlines in the actual gaps even when translated values widen a column."""
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        layout = self.layout()
+        dark = self.window().dark
+        ink = QColor(208, 224, 255, 56) if dark else QColor(64, 85, 154, 50)
+        p.setPen(QPen(ink, 1))
+        for column in range(1, layout.columnCount()):
+            x = layout.cellRect(0, column).left() - layout.horizontalSpacing() // 2
+            p.drawLine(x, 5, x, self.height() - 5)
 
 
 class Stage(QWidget):
@@ -457,6 +556,9 @@ class Stage(QWidget):
         self.poster = pix
         self._update_frost()
         self.update()
+        root = getattr(self.window(), "root", None)
+        if isinstance(root, Material) and not opaque(self.window()):
+            root.update()
         for w in self.window().findChildren(Rail) + self.window().findChildren(ExportDock):
             w.update()
         for w in self.findChildren(GlassButton):
@@ -508,7 +610,7 @@ class Stage(QWidget):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         r = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
-        path = rounded(r, 16)
+        path = rounded(r, 24)
         p.setClipPath(path)
         p.fillPath(path, QColor("#151b32"))
         if not self.texture().isNull():
@@ -516,7 +618,8 @@ class Stage(QWidget):
         # A white frame needs enough neutral backing to keep even the last subtitle glyph legible.
         shade = QLinearGradient(r.topLeft(), r.topRight())
         if self.poster.isNull():
-            stops = [(0, 130), (.34, 100), (.58, 43), (.74, 0)]
+            # On a narrow stage the introductory copy reaches the bright artwork.
+            stops = [(0, 130), (.34, 111), (.57, 154 if r.width() < 730 else 54), (.75, 0)]
         else:
             text_edge = 0
             for kind in ("heroTitle", "heroDetail"):
@@ -535,7 +638,7 @@ class Stage(QWidget):
             p.fillPath(path, QColor(95, 120, 214, 40))
             p.setPen(QPen(QColor("#d9edff"), 3))
             p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 14, 14)
+            p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 22, 22)
         else:
             rim(p, path, r, .68)
 

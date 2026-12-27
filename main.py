@@ -92,7 +92,7 @@ from localization import LANGUAGES, Translator, resolve_language
 
 from encode_policy import nvidia_gpu_name, output_targets, recommended_mode
 
-VERSION = "1.9.19"
+VERSION = "1.9.20"
 REPO = "https://github.com/lingjieheti/LumaFrame-Studio"
 SPONSOR = "https://github.com/lingjieheti/suzerain-save-studio/blob/main/SPONSOR.md"
 TARGETS = {
@@ -147,15 +147,27 @@ class ElidedLabel(QLabel):
     def __init__(self, text, kind, elide=Qt.ElideMiddle):
         super().__init__(text)
         self.elide = elide
+        self.pinned_tail = ""
         self.setObjectName(kind)
         self.setTextFormat(Qt.PlainText)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def display_text(self, width):
+        metrics = self.fontMetrics()
+        text = self.text()
+        if self.pinned_tail and text.endswith(self.pinned_tail):
+            # Prefer shortening a translated stage name over losing the counters and clock.
+            available = width - metrics.horizontalAdvance(self.pinned_tail)
+            if available >= metrics.horizontalAdvance("…"):
+                return metrics.elidedText(text.removesuffix(self.pinned_tail), Qt.ElideRight, available) + self.pinned_tail
+            return metrics.elidedText(text, Qt.ElideMiddle, width)
+        return metrics.elidedText(text, self.elide, width)
 
     def paintEvent(self, event):
         area = self.contentsRect()
         painter = QPainter(self)
         painter.setPen(self.palette().color(QPalette.WindowText))
-        caption = self.fontMetrics().elidedText(self.text(), self.elide, area.width())
+        caption = self.display_text(area.width())
         painter.drawText(area, self.alignment() | Qt.TextSingleLine, caption)
 
 
@@ -391,7 +403,7 @@ class Studio(QMainWindow):
         gpu.addWidget(self.gpu_label)
         self.page_heading.addWidget(hardware)
         self.theme_button = GlassButton("", "moon")
-        self.theme_button.setFixedSize(39, 39)
+        self.theme_button.setFixedSize(38, 39)
         self.theme_button.clicked.connect(lambda: self.dark_box.toggle())
         self.page_heading.addWidget(self.theme_button)
         self.workspace_viewport = self.stack.widget(0).findChild(QScrollArea).viewport()
@@ -511,11 +523,11 @@ class Studio(QMainWindow):
         self.bar.setTextVisible(False)
         self.bar.setFixedHeight(7)
         self.bar.hide()
-        self.progress_metrics = QWidget()
+        self.progress_metrics = glass.Metrics()
         metrics = QGridLayout(self.progress_metrics)
         metrics.setContentsMargins(0, 0, 0, 0)
         metrics.setVerticalSpacing(0)
-        metrics.setHorizontalSpacing(10)
+        metrics.setHorizontalSpacing(20)
         self.percent_value = label("0%", "dockPercent")
         self.total_eta = label("估算中…", "dockEta")
         self.stage_eta = label("估算中…", "progressMetric")
@@ -526,7 +538,7 @@ class Studio(QMainWindow):
         )):
             metrics.addWidget(label(caption, "dockCaption"), 0, column)
             metrics.addWidget(value, 1, column, Qt.AlignLeft | Qt.AlignVCenter)
-            metrics.setColumnStretch(column, 2 if column == 1 else 1)
+            metrics.setColumnStretch(column, (10, 14, 10, 9)[column])
             value.setAccessibleName(caption)
         self.total_eta.setToolTip("根据当前阶段的实测速率和后续步骤估算，切换阶段后重新计算。")
         self.progress_metrics.hide()
@@ -810,6 +822,7 @@ class Studio(QMainWindow):
 
     def show_page(self, i):
         self.stack.setCurrentIndex(i)
+        self.rail.select(self.nav[i])
         for j, b in enumerate(self.nav):
             b.selected = i == j
             b.setChecked(b.selected)
@@ -856,24 +869,34 @@ class Studio(QMainWindow):
         else:
             self.setting_fields.addWidget(self.plan_field, 1, 0)
 
-    def size_preview(self, compact):
+    def size_preview(self, compact, height=0):
         self.compact_preview = compact
-        self.stage.setMinimumHeight(148 if compact else 211)
-        self.stage.setMaximumHeight(166 if compact else 310)
+        # When the progress dock leaves less than one row of settings in view,
+        # fit the film to the viewport. The settings remain accessible by scrolling.
+        self.preview_fills_view = self.busy and 148 <= height < 290
+        if self.preview_fills_view:
+            self.stage.setFixedHeight(height)
+        else:
+            self.stage.setMinimumHeight(148 if compact else 211)
+            self.stage.setMaximumHeight(166 if compact else 310)
         margins = (21, 8, 21, 8) if compact else (29, 20, 27, 21)
         self.stage.layout().setContentsMargins(*margins)
         self.stage.layout().setSpacing(3 if compact else 7)
         self.film.setStyleSheet("font-size: 25px;" if compact else "")
 
+    def fit_film_text(self):
+        width = self.stage.width()
+        self.film.setMaximumWidth(max(230, int(width * .57)))
+        self.film_detail.setMaximumWidth(max(235, int(width * (.68 if self.info else .53))))
+
     def eventFilter(self, obj, event):
         if obj is getattr(self, "workspace_viewport", None) and event.type() == QEvent.Resize:
-            compact = event.size().height() < 400
-            if compact != self.compact_preview:
-                self.size_preview(compact)
+            height = event.size().height()
+            compact = height < 440
+            if compact != self.compact_preview or self.preview_fills_view or (self.busy and height < 290):
+                self.size_preview(compact, height)
         if obj is getattr(self, "stage", None) and event.type() == QEvent.Resize:
-            width = self.stage.width()
-            self.film.setMaximumWidth(max(230, int(width * 0.57)))
-            self.film_detail.setMaximumWidth(max(235, int(width * 0.53)))
+            self.fit_film_text()
         return super().eventFilter(obj, event)
 
     def changeEvent(self, event):
@@ -903,19 +926,25 @@ class Studio(QMainWindow):
             w.update()
 
     def apply_style(self):
+        if not glass.motion_allowed(self):
+            self.rail.stop_motion()
+            for button in self.findChildren(GlassButton):
+                button.stop_motion()
         fg, mut, card, edge, inp, accent = (
-            ("#f1f5fc", "#a4b5ce", "#161f2e", "#2b3a50", "#101827", "#86bcff")
+            ("#f4f7ff", "#b8c7e1", "#161f2e", "#394867", "#101827", "#95ccff")
             if self.dark
-            else ("#162238", "#55657a", "#ffffff", "#d6dfea", "#f3f6fa", "#235cc7")
+            else ("#152344", "#415372", "#ffffff", "#c3cee4", "#f3f6fa", "#174fbf")
         )
         self.queue_colors = (card, inp, fg, accent, "#0e192a" if self.dark else "#ffffff", mut)
         self.theme_button.icon_name = "sun" if self.dark else "moon"
         theme = self.words.text("切换到浅色" if self.dark else "切换到深色")
         self.theme_button.setToolTip(theme)
         self.theme_button.setAccessibleName(theme)
-        field_bg = inp if self.solid or not self.allow_transparency else (
-            "rgba(9, 17, 29, 172)" if self.dark else "rgba(237, 242, 249, 160)"
-        )
+        field_bg, surface, border = inp, card, edge
+        if not glass.opaque(self):
+            field_bg = "rgba(8, 14, 34, 130)" if self.dark else "rgba(255, 255, 255, 153)"
+            surface = "rgba(20, 29, 53, 177)" if self.dark else "rgba(255, 255, 255, 159)"
+            border = "rgba(212, 229, 255, 55)" if self.dark else "rgba(255, 255, 255, 224)"
         palette = self.palette()
         for role, c in [
             (QPalette.Window, card),
@@ -941,13 +970,13 @@ class Studio(QMainWindow):
         QLabel#brandSmall {{font-family:'Segoe UI';font-size:10px;font-weight:600;letter-spacing:1.5px;color:{mut};}}
         QLabel#heroTitle {{color:#ffffff;font-size:33px;font-weight:700;}}
         QLabel#heroDetail {{font-size:14px;color:#f0f3ff;}}
-        QLabel#shortcut {{font:600 12px 'Segoe UI'; color:#e2ecff;}}
+        QLabel#shortcut {{font:600 12px 'Segoe UI';color:#eef5ff;}}
         QLabel#timecode {{font:600 13px 'Consolas';color:white;padding:4px 7px;
-                           background:rgba(9,15,28,202);border-radius:5px;}}
-        QFrame#hardware {{background:{card};border:1px solid {edge};border-radius:9px;}}
-        QLabel#formatNote {{background:{inp};color:{mut};padding:4px 9px;border-radius:5px;
+                           background:rgba(9,15,28,202);border-radius:11px;}}
+        QFrame#hardware {{background:{surface};border:1px solid {border};border-radius:18px;}}
+        QLabel#formatNote {{background:{field_bg};color:{mut};padding:4px 10px;border-radius:11px;
                             font:600 12px 'Segoe UI';}}
-        QPushButton#queueGlance {{background:{card};border:1px solid {edge};border-radius:12px;}}
+        QPushButton#queueGlance {{background:{surface};border:1px solid {border};border-radius:17px;}}
         QPushButton#queueGlance:hover,QPushButton#queueGlance:focus {{border-color:{accent};}}
         #queueGlance QLabel {{font-size:12px;font-weight:500;color:{mut};}}
         #queueGlance QLabel#glanceRatio {{font:600 22px 'Segoe UI';color:{fg};}}
@@ -960,10 +989,10 @@ class Studio(QMainWindow):
         QLabel#dockCaption {{font-size:12px;font-weight:500;color:{mut};}}
         QLabel#dockPercent {{font-size:29px;font-weight:700;color:{accent};}}
         QLabel#dockEta {{font-size:25px;font-weight:650;color:{fg};}}
-        QLabel#progressMetric {{font-size:15px;font-weight:600;color:{fg};}}
-        QFrame#card {{background:{card};border:1px solid {edge};border-radius:15px;}}
+        QLabel#progressMetric {{font-size:16px;font-weight:600;color:{fg};}}
+        QFrame#card {{background:{surface};border:1px solid {border};border-radius:22px;}}
         QFrame#rule {{background:{edge};border:0;}}
-        QLineEdit,QComboBox {{background:{field_bg};padding:7px 12px;border-radius:10px;border:1px solid {edge};min-height:20px;}}
+        QLineEdit,QComboBox {{background:{field_bg};padding:7px 12px;border-radius:13px;border:1px solid {edge};min-height:20px;}}
         QComboBox {{padding-right:28px;}}
         QComboBox:disabled {{color:{mut};}}
         QComboBox:enabled:hover,QLineEdit:hover {{border-color:{mut};}}
@@ -973,7 +1002,7 @@ class Studio(QMainWindow):
         QComboBox::down-arrow {{width:0;height:0;}}
         QComboBox QAbstractItemView {{background:{card};color:{fg};selection-background-color:#235cc7;selection-color:white;padding:5px;border:1px solid {edge};}}
         QProgressBar {{background:{edge};border:none;border-radius:3px;}}
-        QProgressBar::chunk {{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {accent},stop:1 {'#89c6f7' if self.dark else '#4681bd'});border-radius:3px;}}
+        QProgressBar::chunk {{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {'#64d8ff' if self.dark else '#1175db'},stop:0.56 {'#83aeff' if self.dark else '#2c57dc'},stop:1 {'#bea2ff' if self.dark else '#7244d5'});border-radius:3px;}}
         QSlider::groove:horizontal {{background:{edge};height:4px;border-radius:2px;}}
         QSlider::sub-page:horizontal {{background:{accent};border-radius:2px;}}
         QSlider::handle:horizontal {{background:{card};border:1px solid {mut};width:16px;margin:-7px 0;border-radius:8px;}}
@@ -1019,6 +1048,7 @@ class Studio(QMainWindow):
         self.seq += 1
         seq = self.seq
         self.info = None
+        self.fit_film_text()
         self.custom_destination = None
         self.show_page(0)
         self.set_controls(False)
@@ -1077,6 +1107,7 @@ class Studio(QMainWindow):
         # The user identifies live action per film. Never carry the choice to a new source.
         self.sdr_live.setChecked(False)
         self.info = info
+        self.fit_film_text()
         self.status.show()
         if err:
             self.caption(self.film_detail, "无法读取影片")
@@ -1281,7 +1312,8 @@ class Studio(QMainWindow):
         if work and not cancelling:
             parts.append(work_text(work, tr))
         parts.append(tr("已用 {time}", time=clock_text(now - self.started_at)))
-        self.status.setText("  ·  ".join(parts))
+        self.status.pinned_tail = "  ·  " + "  ·  ".join(parts[1:])
+        self.status.setText(parts[0] + self.status.pinned_tail)
         self.status.setToolTip(self.status.text())
         self.status.show()
         self.setWindowTitle(f"{percent} · LumaFrame Studio")
@@ -1301,6 +1333,7 @@ class Studio(QMainWindow):
 
     def show_result_row(self, path="", failed=False):
         # Only the result needs a full line. Keep the working controls compact on laptops.
+        self.status.pinned_tail = ""
         self.footer.removeWidget(self.status)
         if path or failed:
             self.footer.addWidget(self.status, 0, 0, 1, -1)
