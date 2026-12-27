@@ -88,11 +88,12 @@ from export_progress import WAIT_KEYS, ExportProgress, ProgressFeed, ProgressFil
 from glass import ASSETS, GlassButton, Material, Rail, Stage, Select, ink
 from material_sample import MaterialSample
 from queue_glance import QueueGlance
+from window_chrome import CaptionBar, WindowFrame
 from localization import LANGUAGES, Translator, resolve_language
 
 from encode_policy import nvidia_gpu_name, output_targets, recommended_mode
 
-VERSION = "1.9.20"
+VERSION = "1.9.21"
 REPO = "https://github.com/lingjieheti/LumaFrame-Studio"
 SPONSOR = "https://github.com/lingjieheti/suzerain-save-studio/blob/main/SPONSOR.md"
 TARGETS = {
@@ -391,6 +392,8 @@ class Studio(QMainWindow):
             button.setAccessibleName(caption)
         self.stack = QStackedWidget()
         outer.addWidget(self.stack, 1)
+        self.caption_bars = []
+        self.frame_control = WindowFrame(self)
         self.workspace = self.page("影片工作台")
         hardware = QFrame()
         hardware.setObjectName("hardware")
@@ -401,11 +404,11 @@ class Studio(QMainWindow):
         self.gpu_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.gpu_label.setMinimumWidth(1)
         gpu.addWidget(self.gpu_label)
-        self.page_heading.addWidget(hardware)
+        self.page_heading.insertWidget(2, hardware)
         self.theme_button = GlassButton("", "moon")
         self.theme_button.setFixedSize(38, 39)
         self.theme_button.clicked.connect(lambda: self.dark_box.toggle())
-        self.page_heading.addWidget(self.theme_button)
+        self.page_heading.insertWidget(3, self.theme_button)
         self.workspace_viewport = self.stack.widget(0).findChild(QScrollArea).viewport()
         box = self.workspace
         self.stage = Stage()
@@ -436,7 +439,7 @@ class Studio(QMainWindow):
         sl.addStretch()
         self.size_preview(False)
         self.workspace_viewport.installEventFilter(self)
-        card = QFrame()
+        card = glass.Card()
         card.setObjectName("card")
         box.addWidget(card)
         cg = layout(QVBoxLayout, card, 19, 12)
@@ -609,7 +612,7 @@ class Studio(QMainWindow):
         language_row.addWidget(language_label)
         language_row.addWidget(self.languages, 1)
         pref.addLayout(language_row)
-        surface = QFrame()
+        surface = glass.Card()
         surface.setObjectName("card")
         swatch_row = layout(QHBoxLayout, surface, 21, 24)
         plo = layout(QVBoxLayout, None, 0, 9)
@@ -647,7 +650,7 @@ class Studio(QMainWindow):
         self.density_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         dr.addWidget(self.density_value)
         plo.addWidget(density_row)
-        guide = QFrame()
+        guide = glass.Card()
         guide.setObjectName("card")
         gl = layout(QVBoxLayout, guide, 21, 8)
         gl.addWidget(label("转换指南", "section"))
@@ -757,6 +760,8 @@ class Studio(QMainWindow):
         self.status.setToolTip(self.status.text())
         self.gpu_label.setToolTip(self.gpu_label.text())
         self.library_button.setToolTip(self.words.text("片库队列") + "   Ctrl+L")
+        for bar in self.caption_bars:
+            bar.refresh()
         self.glance.display(self.words)
         title, _, note = SDR_LIVE_TEXT[self.words.code]
         self.sdr_live.setText(title)
@@ -781,6 +786,10 @@ class Studio(QMainWindow):
         self.page_heading = layout(QHBoxLayout, None, 0, 10)
         self.page_heading.addWidget(label(title, "title"))
         self.page_heading.addStretch()
+        bar = CaptionBar(self)
+        self.caption_bars.append(bar)
+        self.page_heading.addWidget(bar)
+        bar.setVisible(self.frame_control.enabled)
         self.page_host.addLayout(self.page_heading)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -837,7 +846,16 @@ class Studio(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.frame_control.attach()
         self.update_glance()
+
+    def nativeEvent(self, event_type, message):
+        frame = getattr(self, "frame_control", None)
+        if frame is not None and frame.enabled and event_type == b"windows_generic_MSG":
+            result = frame.handle(message)
+            if result is not None:
+                return True, result
+        return super().nativeEvent(event_type, message)
 
     def hideEvent(self, event):
         self.glance.monitor(False)
@@ -882,7 +900,10 @@ class Studio(QMainWindow):
         margins = (21, 8, 21, 8) if compact else (29, 20, 27, 21)
         self.stage.layout().setContentsMargins(*margins)
         self.stage.layout().setSpacing(3 if compact else 7)
-        self.film.setStyleSheet("font-size: 25px;" if compact else "")
+        # Removing the inline rule can leave Qt's last compact font in place after restore.
+        title_style = "font-size: 25px;" if compact else "font-size: 33px;"
+        if self.film.styleSheet() != title_style:
+            self.film.setStyleSheet(title_style)
 
     def fit_film_text(self):
         width = self.stage.width()
@@ -902,6 +923,8 @@ class Studio(QMainWindow):
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.WindowStateChange and hasattr(self, "glance"):
+            for bar in self.caption_bars:
+                bar.refresh()
             self.update_glance()
         if event.type() == QEvent.ActivationChange and self.isActiveWindow() and hasattr(self, "slider"):
             effects = glass.system_effects()
@@ -922,7 +945,8 @@ class Studio(QMainWindow):
         self.settings.setValue("glassDensity", n)
         self.caption(self.density_value, f"{n}%")
         self.material_sample.update()
-        for w in self.findChildren(Rail) + self.findChildren(GlassButton) + self.findChildren(glass.ExportDock):
+        for w in (self.findChildren(Rail) + self.findChildren(GlassButton)
+                  + self.findChildren(glass.ExportDock) + self.findChildren(glass.Card)):
             w.update()
 
     def apply_style(self):
@@ -986,8 +1010,8 @@ class Studio(QMainWindow):
         QLabel#field {{font-size:13px;font-weight:600;color:{mut};}}
         QLabel#guideTitle {{font-size:15px;font-weight:650;}}
         QLabel#status {{font-size:13px;font-weight:500;}}
-        QLabel#dockCaption {{font-size:12px;font-weight:500;color:{mut};}}
-        QLabel#dockPercent {{font-size:29px;font-weight:700;color:{accent};}}
+        QLabel#dockCaption {{font-size:12px;font-weight:500;color:{'#e1ebff' if self.dark else '#293959'};}}
+        QLabel#dockPercent {{font-size:29px;font-weight:700;color:{'#b5e2ff' if self.dark else '#0f3b9c'};}}
         QLabel#dockEta {{font-size:25px;font-weight:650;color:{fg};}}
         QLabel#progressMetric {{font-size:16px;font-weight:600;color:{fg};}}
         QFrame#card {{background:{surface};border:1px solid {border};border-radius:22px;}}
@@ -1429,7 +1453,7 @@ class Studio(QMainWindow):
                 item.widget().hide()
                 item.widget().deleteLater()
         if not self.history:
-            frame = QFrame()
+            frame = glass.Card()
             frame.setObjectName("card")
             v = layout(QVBoxLayout, frame, 32, 9)
             v.addWidget(Glyph("history", 32), 0, Qt.AlignHCenter)

@@ -1,6 +1,7 @@
 """Locally painted glass surfaces for the desktop workspace."""
 
 import sys
+from math import asin, ceil, tan
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QRectF, QPointF, QEasingCurve, QVariantAnimation, Signal
@@ -78,25 +79,47 @@ def bloom(p, rect, cx, cy, radius, color):
 
 
 def lens_edge(p, rect, radius, dark, strength=1.0):
-    """Opposing glints, a dark contact edge, and a soft inner reflection."""
+    """Two grazing light sources and an inset reflection, independent of the blur."""
+    if rect.width() < 8 or rect.height() < 8:
+        return
     p.save()
     p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(QColor(11, 21, 65, int((78 if dark else 37) * strength)), 1))
+    large = min(rect.width(), rect.height()) > 48
+    source = rect.topLeft()
+    end = rect.bottomRight()
+    # Vary the highlights along the long axis so the face never has a uniform white border.
+    spec = QLinearGradient(source, end)
+    intensity = strength * (.82 if dark else 1)
+    for at, a in ((0, 168), (.04, 255), (.13, 85), (.21, 108), (.29, 34), (.40, 130),
+                  (.55, 12), (.72, 44), (.84, 163), (.90, 112), (.98, 255), (1, 162)):
+        spec.setColorAt(at, QColor(248, 254, 255, round(a * intensity)))
+    p.setPen(QPen(QColor(8, 21, 72, round((126 if dark else 75) * strength)), 1))
     p.drawPath(rounded(rect, radius))
-    inset = rect.adjusted(.8, .8, -.8, -.8)
-    if not inset.isEmpty():
-        edge = rounded(inset, max(0, radius - .8))
-        g = QLinearGradient(inset.topLeft(), inset.bottomRight())
-        for at, alpha in ((0, 255), (.18, 156), (.48, 24), (.78, 82), (1, 216)):
-            g.setColorAt(at, QColor(244, 251, 255, round(alpha * strength * (.56 if dark else 1))))
-        p.setPen(QPen(QBrush(g), 1.1))
-        p.drawPath(edge)
-        p.setClipPath(edge, Qt.IntersectClip)
-        light = QLinearGradient(inset.topLeft(), inset.bottomLeft())
-        fade = min(.22, 7 / inset.height())
-        for at, alpha in ((0, 72), (fade, 0), (1 - fade, 0), (1, 40)):
-            light.setColorAt(at, QColor(238, 248, 255, round(alpha * strength * (.42 if dark else 1))))
-        p.fillRect(inset, light)
+    inset = rect.adjusted(.85, .85, -.85, -.85)
+    edge = rounded(inset, radius - .85)
+    p.setClipPath(edge, Qt.IntersectClip)
+    # Reflection from the lower face of the lens catches the opposite corners.
+    sheen = QLinearGradient(inset.topLeft(), inset.bottomLeft())
+    feather = min(.32, (14 if large else 9) / inset.height())
+    for at, a in ((0, 114), (feather * .25, 45), (feather, 0),
+                  (1 - feather, 0), (1 - feather * .33, 22), (1, 87)):
+        sheen.setColorAt(at, QColor(225, 249, 255, round(a * intensity * (.64 if dark else 1))))
+    p.fillRect(inset, sheen)
+    for x, y in ((0, 1), (1, 0)):
+        bloom(p, inset, x, y, radius * 2.1, QColor(156, 222, 255, round(60 * intensity)))
+    if large:
+        p.setPen(QPen(QColor(17, 48, 107, round(42 * strength)), 1.6))
+        p.drawPath(rounded(rect.adjusted(3, 3, -3, -3), radius - 3))
+    p.setOpacity(.40 if large else .46)
+    inset_depth = 4 if large else 2.3
+    p.setPen(QPen(QBrush(spec), 1.2 if large else .8))
+    p.drawPath(rounded(rect.adjusted(inset_depth, inset_depth, -inset_depth, -inset_depth),
+                       radius - inset_depth))
+    p.restore()
+    p.save()
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QBrush(spec), 1.45 if large else 1.2))
+    p.drawPath(edge)
     p.restore()
 
 
@@ -379,36 +402,54 @@ class Material(QWidget):
         key = (dark, texture.cacheKey() if texture is not None else None)
         if key == self._key:
             return self._field
-        field = QPixmap(480, 320)
+        field = QPixmap(1440, 960)
         p = QPainter(field)
-        r = QRectF(field.rect())
-        colors = ("#142448", "#11182e", "#19142d") if dark else ("#d5e6fc", "#edf2ff", "#e6defb")
-        p.fillRect(r, gradient(r, list(zip((0, .52, 1), colors))))
+        p.scale(3., 3.)
+        r = QRectF(0, 0, 480, 320)
+        colors = ("#10326a", "#101932", "#26174d") if dark else ("#a4d3ff", "#e3eeff", "#dcd4fe")
+        p.fillRect(r, gradient(r, list(zip((0, .54, 1), colors))))
         if texture is not None and not texture.isNull():
             p.setRenderHint(QPainter.SmoothPixmapTransform)
-            p.setOpacity(.14 if dark else .09)
+            p.setOpacity(.16 if dark else .10)
             diffuse = texture.scaled(9, 6, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             p.drawPixmap(r, diffuse, QRectF(diffuse.rect()))
             p.setOpacity(1)
-        # Broad pools of colour stay behind the controls. No timed background repaints.
-        bloom(p, r, .05, .12, 185, QColor(81, 156, 255, 92 if dark else 105))
-        bloom(p, r, .32, -.08, 146, QColor(82, 224, 255, 52 if dark else 92))
-        bloom(p, r, .92, .03, 210, QColor(138, 109, 255, 85 if dark else 104))
-        bloom(p, r, -.04, .77, 160, QColor(140, 96, 255, 105 if dark else 116))
-        bloom(p, r, .78, 1.09, 190, QColor(65, 163, 255, 110 if dark else 123))
-        # Bend the light around the left edge and the base of the workspace.
-        for x, y, radius in ((-90, 26, 215), (412, 555, 329)):
-            curve = QRadialGradient(x, y, radius)
-            for at, alpha in ((0, 0), (.58, 0), (.78, 15), (.94, 66), (.972, 98), (.98, 31), (1, 0)):
-                curve.setColorAt(at, QColor(96, 174, 255, alpha // 2) if dark else QColor(255, 255, 255, alpha))
-            p.fillRect(r, curve)
-        crescent = QRadialGradient(35, 435, 238)
-        for at, color in ((0, "#002830ee"), (.71, "#004e4bea"), (.90, "#395147ea"),
-                          (.966, "#587086fb"), (.993, "#50b7ecff"), (1, "#00b7ecff")):
-            crescent.setColorAt(at, QColor(color))
-        p.fillRect(r, crescent)
+        bloom(p, r, .13, .05, 155, QColor(25, 195, 255, 84 if dark else 107))
+        bloom(p, r, .87, .08, 186, QColor(128, 91, 255, 93 if dark else 135))
+        bloom(p, r, .18, .91, 194, QColor(87, 65, 244, 126 if dark else 146))
+        bloom(p, r, .62, 1.14, 175, QColor(5, 192, 255, 142 if dark else 124))
+        # Eccentric, crossing arcs give the lenses an image to bend, even before import.
+        # Paint once per palette/poster, with the intense light confined to narrow seams.
+        for x, y, a, b, angle, base, crest, opacity in (
+            (356, -131, 246, 159, -18, "#436bfa", "#c0edff", .72),
+            (-89, 25, 209, 155, -44, "#3265e3", "#88faff", .95),
+            (-75, 108, 191, 126, -47, "#7343ff", "#b7c6ff", .66),
+            (74, 393, 263, 160, 18, "#2d55fe", "#86efff", .88),
+            (404, 372, 327, 149, -22, "#5979ff", "#84edff", 1.),
+            (526, 359, 316, 133, -27, "#8754f9", "#ffbbff", .91),
+        ):
+            p.save()
+            p.translate(x, y)
+            p.rotate(angle)
+            p.scale(a, b)
+            p.setOpacity(opacity)
+            arc = QRadialGradient(0, 0, 1.16)
+            for at, color, alpha in (
+                (0, base, 0), (.52, base, 0), (.79, base, 56), (.91, base, 114),
+                (.952, crest, 55), (.982, crest, 96), (.996, crest, 161),
+                (1, "#ffffff", 199), (1.004, crest, 86), (1.011, base, 64),
+                (1.044, base, 25), (1.16, base, 0)
+            ):
+                col = QColor(color)
+                col.setAlpha(round(alpha * (.86 if dark else 1)))
+                arc.setColorAt(at / 1.16, col)
+            p.fillRect(QRectF(-1.16, -1.16, 2.32, 2.32), arc)
+            p.restore()
         p.end()
         self._field, self._key = field, key
+        # A second smooth resampling step softens stair-steps on the bright diagonal seams.
+        low = field.scaled(100, 67, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        self.diffuse = low.scaled(480, 320, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         return field
 
     def paintEvent(self, event):
@@ -421,42 +462,95 @@ class Material(QWidget):
         p.drawPixmap(self.rect(), self.light_field())
 
 
+def refract(p, rect, radius, field, sample, depth):
+    """Approximate a curved bevel in concentric bands. The flat interior stays unchanged."""
+    if sample.isEmpty() or rect.isEmpty():
+        return
+    depth = min(depth, radius, min(rect.width(), rect.height()) * .25)
+    sx, sy = sample.width() / rect.width(), sample.height() / rect.height()
+    for i in range(int(depth)):
+        # Normal of a circular arc, Snell's law for air to glass (n = 1.5).
+        slope = 1 - (i + .5) / depth
+        shift = depth * 2.5 * tan(asin(slope) - asin(slope / 1.5))
+        dx = min(shift, rect.width() * .34) * sx
+        dy = min(shift, rect.height() * .34) * sy
+        band = rounded(rect.adjusted(i, i, -i, -i), radius - i)
+        j = i + 1
+        band.addPath(rounded(rect.adjusted(j, j, -j, -j), radius - j))
+        p.save()
+        p.setClipPath(band, Qt.IntersectClip)
+        p.setOpacity(slope ** .55)
+        p.drawPixmap(rect, field, sample.adjusted(dx, dy, -dx, -dy))
+        p.restore()
+
+
 def panel(p, widget, rect, radius, *, dock=False):
     win = widget.window()
     dark = getattr(win, "dark", False)
     path = rounded(rect, radius)
     if opaque(win):
+        widget._glass_cache = None
         p.fillPath(path, QColor("#192637" if dark else "#f9faff"))
         p.setPen(QPen(QColor("#50586c" if dark else "#c5cddd"), 1))
         p.drawPath(path)
         return
-    lift(p, path, dark, .75)
-    p.save()
-    p.setClipPath(path)
     root = getattr(win, "root", None)
-    if isinstance(root, Material):
-        # Sample only the local light field. Compress an extra strip into the
-        # bevel to refract its colour without grabbing the desktop or video.
-        field = root.light_field()
-        pos = widget.mapTo(root, widget.rect().topLeft())
-        sx = field.width() / max(1, root.width())
-        sy = field.height() / max(1, root.height())
-        region = QRectF(pos.x() * sx, pos.y() * sy, widget.width() * sx, widget.height() * sy)
-        p.drawPixmap(rect, field, region)
-        for inset, shift in ((8, 5), (4, 12), (2, 19)):
-            p.save()
-            inner = rounded(rect.adjusted(inset, inset, -inset, -inset), radius - inset)
-            p.setClipPath(path.subtracted(inner), Qt.IntersectClip)
-            p.drawPixmap(rect, field, region.adjusted(shift * sx, shift * sy, -shift * sx, -shift * sy))
-            p.restore()
+    if not isinstance(root, Material):
+        return
+    field = root.light_field()
+    pos = widget.mapTo(root, widget.rect().topLeft())
     density = min(100, max(0, getattr(win, "density", 45)))
-    tint = QColor("#101a33" if dark else "#fbfcff")
-    tint.setAlpha((72 if dark else 55) + density + (23 if dock else 0))
-    p.fillPath(path, tint)
-    bloom(p, rect, .03, .01, min(240, rect.width()), QColor(228, 242, 255, 24 if dark else 111))
-    bloom(p, rect, .96, .95, min(168, rect.width()), QColor(176, 207, 255, 18 if dark else 50))
-    p.restore()
-    lens_edge(p, rect, radius, dark, .86)
+    ratio = widget.devicePixelRatioF()
+    key = (field.cacheKey(), pos, root.size(), widget.size(), ratio, density)
+    cache = getattr(widget, "_glass_cache", None)
+    if cache is None or cache[0] != key:
+        # Store only the current backing. Progress updates and hover paints reuse it.
+        image = QPixmap(ceil(widget.width() * ratio), ceil(widget.height() * ratio))
+        image.setDevicePixelRatio(ratio)
+        image.fill(Qt.transparent)
+        layer = QPainter(image)
+        layer.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        lift(layer, path, dark, .85)
+        layer.save()
+        layer.setClipPath(path)
+        area = rect.translated(pos)
+
+        def region(texture):
+            sx = texture.width() / max(1, root.width())
+            sy = texture.height() / max(1, root.height())
+            return QRectF(area.x() * sx, area.y() * sy, area.width() * sx, area.height() * sy)
+
+        layer.drawPixmap(rect, root.diffuse, region(root.diffuse))
+        refract(layer, rect, radius, field, region(field), 14)
+        tint = QColor("#08142e" if dark else "#fbfdff")
+        bias = 31 if isinstance(widget, Card) else 22 if dock else 0
+        tint.setAlpha((51 if dark else 30) + density + bias)
+        layer.fillPath(path, tint)
+        bloom(layer, rect, .06, .02, min(259, rect.width()), QColor(225, 246, 255, 30 if dark else 112))
+        bloom(layer, rect, .93, .96, min(186, rect.width()), QColor(186, 187, 255, 32 if dark else 66))
+        if dock and dark:
+            # Preserve contrast where the bright arc crosses the progress digits.
+            bloom(layer, rect, .07, .08, 260, QColor(4, 13, 42, 67))
+        layer.restore()
+        lens_edge(layer, rect, radius, dark)
+        layer.end()
+        cache = widget._glass_cache = (key, image)
+    p.drawPixmap(0, 0, cache[1])
+
+
+class Card(QWidget):
+    """Single glass sheet behind a form. Repeated history rows keep their lightweight style."""
+
+    def __init__(self):
+        super().__init__()
+        self.setContentsMargins(1, 1, 1, 1)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        r = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
+        if not r.isEmpty():
+            panel(p, self, r, 22)
 
 
 class Rail(QWidget):
@@ -559,7 +653,8 @@ class Stage(QWidget):
         root = getattr(self.window(), "root", None)
         if isinstance(root, Material) and not opaque(self.window()):
             root.update()
-        for w in self.window().findChildren(Rail) + self.window().findChildren(ExportDock):
+        for w in (self.window().findChildren(Rail) + self.window().findChildren(ExportDock)
+                  + self.window().findChildren(Card)):
             w.update()
         for w in self.findChildren(GlassButton):
             w.update()
@@ -586,15 +681,7 @@ class Stage(QWidget):
         target = QRectF(button.rect())
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.drawPixmap(target, self.frosted, sample)
-        # The perimeter magnifies a slightly more distant sample than the center.
-        # Qt's existing button clip makes this a narrow curved refraction band.
-        p.save()
-        band = rounded(target, target.height() / 2).subtracted(
-            rounded(target.adjusted(5, 5, -5, -5), target.height() / 2 - 5))
-        p.setClipPath(band, Qt.IntersectClip)
-        dx, dy = sample.width() * .055, sample.height() * .12
-        p.drawPixmap(target, self.frosted, sample.adjusted(dx, dy, -dx, -dy))
-        p.restore()
+        refract(p, target, target.height() / 2, self.frosted, sample, 6)
         # Use the brightest local sample to choose an appropriate neutral backing.
         brightness = 0
         for x in (.15, .5, .85):
@@ -639,6 +726,8 @@ class Stage(QWidget):
             p.setPen(QPen(QColor("#d9edff"), 3))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 22, 22)
+        elif self.poster.isNull() and not opaque(self.window()):
+            lens_edge(p, r, 24, True, .85)
         else:
             rim(p, path, r, .68)
 

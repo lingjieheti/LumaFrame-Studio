@@ -11,8 +11,8 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QAbstractAnimation, QSettings, Qt
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtCore import QAbstractAnimation, QRectF, QSettings, Qt
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication
 
 import glass
@@ -39,6 +39,56 @@ class WorkspaceGlassTests(unittest.TestCase):
         self.win.resize(720, 480)
         self.win.show()
         self.app.processEvents()
+
+    def test_preview_title_recovers_after_restoring_a_compact_window(self):
+        w = self.win
+        for width, height, size in ((1140, 800, 33), (720, 480, 25), (1140, 800, 33)):
+            w.resize(width, height)
+            self.app.processEvents()
+            self.assertEqual(w.film.font().pixelSize(), size)
+
+    def test_bevel_bends_the_edges_but_not_the_flat_center(self):
+        field = QPixmap(160, 80)
+        field.fill(Qt.black)
+        painter = QPainter(field)
+        for x in (9, 120):
+            painter.fillRect(x, 0, 31, 80, Qt.white)
+        painter.end()
+        target = field.copy()
+        rect = QRectF(field.rect())
+        painter = QPainter(target)
+        glass.refract(painter, rect, 20, field, rect, 14)
+        painter.end()
+        bent, before = target.toImage(), field.toImage()
+        for x in (1, 158):
+            self.assertEqual(before.pixelColor(x, 40), QColor(Qt.black))
+            self.assertGreater(bent.pixelColor(x, 40).red(), 150)
+        self.assertEqual(bent.copy(16, 16, 128, 48), before.copy(16, 16, 128, 48))
+
+    def test_dock_reuses_refraction_until_backdrop_or_geometry_changes(self):
+        w = self.win
+        dock = w.export_dock
+
+        def backing():
+            dock.grab()
+            return dock._glass_cache[1].cacheKey()
+
+        first = backing()
+        self.assertEqual(first, backing())
+        w.slider.setValue(90)
+        denser = backing()
+        self.assertNotEqual(first, denser)
+        poster = QPixmap(48, 32)
+        poster.fill(Qt.yellow)
+        w.stage.set_poster(poster)
+        changed = backing()
+        self.assertNotEqual(denser, changed)
+        w.resize(840, 560)
+        self.app.processEvents()
+        self.assertNotEqual(changed, backing())
+        w.solid_box.setChecked(True)
+        dock.grab()
+        self.assertIsNone(dock._glass_cache)
 
     def test_light_field_only_rebuilds_for_an_image_or_theme_change(self):
         w = self.win
