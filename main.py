@@ -92,7 +92,7 @@ from localization import LANGUAGES, Translator, resolve_language
 
 from encode_policy import nvidia_gpu_name, output_targets, recommended_mode
 
-VERSION = "1.9.18"
+VERSION = "1.9.19"
 REPO = "https://github.com/lingjieheti/LumaFrame-Studio"
 SPONSOR = "https://github.com/lingjieheti/suzerain-save-studio/blob/main/SPONSOR.md"
 TARGETS = {
@@ -533,32 +533,36 @@ class Studio(QMainWindow):
         dock_layout.addWidget(self.progress_metrics)
         dock_layout.addWidget(self.bar)
         foot = QWidget()
-        fh = layout(QHBoxLayout, foot, 0, 8)
-        fh.addWidget(self.status, 1)
+        self.footer = layout(QGridLayout, foot, 0, 8)
+        self.footer.setColumnStretch(0, 1)
+        self.footer.addWidget(self.status, 1, 0)
+        self.output_name = ElidedLabel("", "muted")
+        self.footer.addWidget(self.output_name, 1, 0)
+        self.output_name.hide()
         self.openbtn = GlassButton("打开目录", "folder")
         self.openbtn.setFixedWidth(115)
         self.openbtn.clicked.connect(self.open_output)
         self.openbtn.hide()
-        fh.addWidget(self.openbtn)
         self.detailbtn = GlassButton("错误详情")
         self.detailbtn.setFixedWidth(100)
         self.detailbtn.clicked.connect(self.show_failure)
         self.detailbtn.hide()
-        fh.addWidget(self.detailbtn)
         self.stopbtn = GlassButton("取消")
         self.stopbtn.setFixedWidth(82)
         self.stopbtn.clicked.connect(self.stop)
         self.stopbtn.hide()
-        fh.addWidget(self.stopbtn)
         self.previewbtn = GlassButton("试转片段", "preview")
         self.previewbtn.setFixedWidth(128)
         self.previewbtn.setToolTip("从影片中段的关键帧附近截取约 5 秒，导出一份仅含画面的 4K 试片。")
         self.previewbtn.clicked.connect(lambda: self.start(sample=True))
-        fh.addWidget(self.previewbtn)
         self.renderbtn = GlassButton("导出 4K 文件", "go", "primary")
         self.renderbtn.setFixedWidth(163)
         self.renderbtn.clicked.connect(lambda: self.start())
-        fh.addWidget(self.renderbtn)
+        # These actions are mutually exclusive. Share a cell to avoid empty column gaps.
+        for button in (self.openbtn, self.detailbtn, self.stopbtn):
+            self.footer.addWidget(button, 1, 1)
+        self.footer.addWidget(self.previewbtn, 1, 2)
+        self.footer.addWidget(self.renderbtn, 1, 3)
         dock_layout.addWidget(foot)
         h = self.page("导出记录")
         self.history_search = QLineEdit()
@@ -1020,8 +1024,7 @@ class Studio(QMainWindow):
         self.set_controls(False)
         self.stage.set_poster(QPixmap())
         self.duration.hide()
-        self.openbtn.hide()
-        self.detailbtn.hide()
+        self.show_result_row()
         self.bar.hide()
         self.progress_metrics.hide()
         self.path.clear()
@@ -1220,8 +1223,7 @@ class Studio(QMainWindow):
         self.stopbtn.show()
         self.previewbtn.hide()
         self.renderbtn.hide()
-        self.openbtn.hide()
-        self.detailbtn.hide()
+        self.show_result_row()
         self.bar.setValue(0)
         self.bar.show()
         self.show_progress()
@@ -1297,6 +1299,19 @@ class Studio(QMainWindow):
         self.stage_message = "正在取消并清理临时文件…"
         self.show_progress()
 
+    def show_result_row(self, path="", failed=False):
+        # Only the result needs a full line. Keep the working controls compact on laptops.
+        self.footer.removeWidget(self.status)
+        if path or failed:
+            self.footer.addWidget(self.status, 0, 0, 1, -1)
+        else:
+            self.footer.addWidget(self.status, 1, 0)
+        self.output_name.setText(Path(path).name if path else "")
+        self.output_name.setToolTip(str(path))
+        self.output_name.setVisible(bool(path))
+        self.openbtn.setVisible(bool(path))
+        self.detailbtn.setVisible(failed)
+
     def finished(self, res, err):
         self.busy = False
         self.clock.stop()
@@ -1307,27 +1322,27 @@ class Studio(QMainWindow):
         self.stopbtn.hide()
         self.previewbtn.show()
         self.renderbtn.show()
+        self.bar.hide()
         if res:
             self.last_output = res["path"]
             self.bar.setValue(self.bar.maximum())
             elapsed = clock_text(time.monotonic() - self.started_at) if self.started_at is not None else None
-            self.openbtn.show()
+            self.show_result_row(res["path"])
             def summary():
                 parts = ["100%", self.words.text("已校验 {frames:,} 帧", frames=res["frame_count"]),
                          f"{res['width']} × {res['height']}"]
-                if res.get("mode") == "sdr_live":
-                    scaler = {"rtx": "RTX", "vulkan_spline36": "Vulkan Spline36"}.get(res.get("picture_scaler"))
-                    if scaler:
-                        parts.append(scaler)
+                if elapsed is not None:
+                    parts.append(self.words.text("用时 {time}", time=elapsed))
                 subs = res.get("soft_subtitles", {})
                 if subs.get("preferred"):
                     parts.append(self.words.text("柔光字幕优先"))
                 elif subs.get("status") == "warning":
                     parts.append(self.words.text("柔光字幕未生成"))
-                if elapsed is not None:
-                    parts.append(self.words.text("用时 {time}", time=elapsed))
-                parts.append(Path(res["path"]).name)
-                return "   ·   ".join(parts)
+                if res.get("mode") == "sdr_live":
+                    scaler = {"rtx": "RTX", "vulkan_spline36": "Vulkan Spline36"}.get(res.get("picture_scaler"))
+                    if scaler:
+                        parts.append(scaler)
+                return "  ·  ".join(parts)
             self.caption(self.status, summary)
             self.history.insert(
                 0,
@@ -1343,14 +1358,13 @@ class Studio(QMainWindow):
             self.refresh_history()
             self.suggest_dest()
         elif self.cancel_event.is_set():
-            self.bar.hide()
+            self.show_result_row()
             self.caption(self.status, "导出已取消")
         else:
-            self.bar.hide()
+            self.show_result_row(failed=True)
             self.failure_detail = err.strip() or "媒体处理失败"
             self.caption(self.status, lambda: self.words.text("导出未完成 · {error}",
                          error=self.words.message(self.failure_detail).splitlines()[0][:250]))
-            self.detailbtn.show()
         if getattr(self, "close_after", False):
             self.close()
 

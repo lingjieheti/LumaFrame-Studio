@@ -59,6 +59,51 @@ class ExportWindowTests(unittest.TestCase):
         self.assertEqual(self.window.targets.currentData(), "newdv")
         self.assertIn("保留原始 HDR10 画面", self.window.plan.text())
 
+    def test_result_summary_fits_above_actions_in_all_languages(self):
+        window = self.window
+        window.setAttribute(Qt.WA_DontShowOnScreen)
+        window.resize(720, 480)
+        window.show()
+        name = "Film & " + "long title " * 10 + "4K.mkv"
+        window.started_at = 100
+        window.bar.show()
+        with patch("main.time.monotonic", return_value=225):
+            window.finished(dict(path=str(self.directory / name), target="keep7", frame_count=96,
+                                 width=3840, height=2160, soft_subtitles={"preferred": True}), "")
+        for code in ("zh-CN", "en", "ja"):
+            with self.subTest(language=code):
+                window.languages.setCurrentIndex(window.languages.findData(code))
+                self.app.processEvents()
+                status = window.status
+                self.assertEqual(status.width(), status.parentWidget().contentsRect().width())
+                # Qt's headless backend can substitute square placeholders for every glyph.
+                if self.app.platformName() == "windows":
+                    self.assertLessEqual(status.fontMetrics().horizontalAdvance(status.text()), status.contentsRect().width())
+                self.assertTrue(status.text().startswith("100%"))
+                self.assertNotIn(name, status.text())
+                self.assertIn(window.words.text("已校验 {frames:,} 帧", frames=96), status.text())
+                self.assertIn("3840 × 2160", status.text())
+                self.assertIn(window.words.text("用时 {time}", time="00:02:05"), status.text())
+                self.assertIn(window.words.text("柔光字幕优先"), status.text())
+                self.assertEqual(status.text(), status.toolTip())
+                self.assertLess(status.geometry().bottom(), window.openbtn.geometry().top())
+                self.assertTrue(window.output_name.isVisible())
+                self.assertEqual(window.output_name.text(), name)
+                self.assertEqual(window.output_name.toolTip(), window.last_output)
+                self.assertLess(window.output_name.geometry().right(), window.openbtn.geometry().left())
+
+        with patch("engine.render", side_effect=ValueError("Export failed")):
+            window.renderbtn.click()
+            self.assertTrue(window.bar.isVisible())
+            self.assertTrue(window.output_name.isHidden())
+            self.assertFalse(window.output_name.toolTip())
+            self.assertTrue(window.openbtn.isHidden())
+            self.wait_for_result()
+        self.app.processEvents()
+        self.assertTrue(window.detailbtn.isVisible())
+        self.assertEqual(window.status.width(), window.status.parentWidget().contentsRect().width())
+        self.assertLess(window.status.geometry().bottom(), window.detailbtn.geometry().top())
+
     def test_short_viewport_keeps_format_and_export_in_view(self):
         window = self.window
         self.app.processEvents()
