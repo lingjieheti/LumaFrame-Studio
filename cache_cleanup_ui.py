@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from export_progress import byte_text
+from glass import colors
 
 
 KINDS = {
@@ -49,11 +50,9 @@ class CleanupDialog(QDialog):
         self.items = []
         tr = self.tr_text = parent.words.text
         self.setWindowTitle(tr("清理缓存"))
-        bg, field, text, subtle, edge, accent, ink, selected = (
-            ("#161f2e", "#101827", "#f1f5fc", "#a4b5ce", "#36485f", "#86bcff", "#101827", "#29466a")
-            if parent.dark else
-            ("#ffffff", "#f4f7fb", "#172844", "#516481", "#ced9e8", "#235cc7", "#ffffff", "#dbeaff")
-        )
+        c = colors(parent.dark)
+        bg, field, text, subtle, edge = c.surface, c.field, c.text, c.secondary, c.edge
+        accent, selected = c.accent, c.selected
         self.setStyleSheet(f"""
             QDialog, QMessageBox {{background:{bg};}}
             QLabel {{color:{text};background:transparent;}}
@@ -63,6 +62,7 @@ class CleanupDialog(QDialog):
             QTableWidget, QLabel#message {{color:{text};background:{field};border:1px solid {edge};
                 border-radius:10px;}}
             QLabel#message {{padding:18px;}}
+            QTableWidget {{alternate-background-color:{bg};}}
             QTableWidget::item {{padding:0 7px;}}
             QTableWidget::indicator:unchecked {{border:1px solid {subtle};border-radius:4px;background:transparent;}}
             QTableWidget::item:selected {{color:{text};background:{selected};}}
@@ -71,7 +71,8 @@ class CleanupDialog(QDialog):
             QPushButton {{color:{text};background:{field};border:1px solid {edge};
                 padding:7px 12px;min-height:20px;border-radius:8px;}}
             QPushButton:enabled:hover, QPushButton:focus {{border-color:{accent};}}
-            QPushButton#remove:enabled {{background:{accent};color:{ink};border-color:{accent};font-weight:600;}}
+            QPushButton#remove:enabled {{background:{bg};color:{c.error};border-color:{c.error};font-weight:600;}}
+            QPushButton#remove:enabled:hover, QPushButton#remove:focus {{background:{c.error};color:{bg};}}
             QPushButton:disabled {{color:{subtle};}}
         """)
 
@@ -118,8 +119,9 @@ class CleanupDialog(QDialog):
         self.table.setTextElideMode(Qt.ElideMiddle)
         self.table.setWordWrap(False)
         self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.verticalHeader().setDefaultSectionSize(39)
         columns = self.table.horizontalHeader()
         columns.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         columns.setSectionResizeMode(0, QHeaderView.ResizeToContents)

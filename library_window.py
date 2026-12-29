@@ -15,11 +15,11 @@ from PySide6.QtGui import QColor, QKeySequence, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from export_progress import WAIT_LABELS, Work, byte_text, clock_text, rate_text, work_text
-from glass import ASSETS, Select
+from glass import ASSETS, Select, colors
 import light_policy
 import disk_reserve
 from library_catalog import scan_library
@@ -153,16 +153,17 @@ class LibraryWindow(QDialog):
         self.apply_theme()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 16, 22, 14)
+        layout.setContentsMargins(20, 15, 20, 14)
         layout.setSpacing(12)
         header = QHBoxLayout()
         title = self.label("片库队列")
         title.setObjectName("queueTitle")
         title.setWordWrap(False)
         header.addWidget(title)
-        header.addSpacing(6)
+        header.addSpacing(8)
         self.status = self.label()
         self.status.setObjectName("queueSubtle")
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         header.addWidget(self.status, 1)
         self.setup_button = QPushButton()
         self.setup_button.setAutoDefault(False)
@@ -178,7 +179,7 @@ class LibraryWindow(QDialog):
         self.overview = QFrame()
         self.overview.setObjectName("queuePanel")
         progress = QVBoxLayout(self.overview)
-        progress.setContentsMargins(16, 10, 16, 14)
+        progress.setContentsMargins(18, 10, 18, 15)
         progress.setSpacing(7)
         line = QHBoxLayout()
         self.percentage = self.label()
@@ -226,11 +227,16 @@ class LibraryWindow(QDialog):
         options = QVBoxLayout(panel)
         options.setContentsMargins(20, 16, 20, 16)
         options.setSpacing(12)
-        heading = self.label("导入与设置")
-        heading.setObjectName("queueHeading")
-        options.addWidget(heading)
+        def section(title):
+            heading = self.label(title)
+            heading.setObjectName("queueHeading")
+            options.addWidget(heading)
+
+        section("导入与设置")
         form = QFormLayout()
-        form.setSpacing(10)
+        form.setHorizontalSpacing(18)
+        form.setVerticalSpacing(10)
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         options.addLayout(form)
         self.source = self.path_field(form, "片库目录", "library/source")
         self.output = self.path_field(form, "输出目录", "library/output")
@@ -248,13 +254,11 @@ class LibraryWindow(QDialog):
         self.captions.append((self.online, "用 TMDB 补全元数据"))
         metadata.addWidget(self.online)
         metadata.addWidget(self.button("关于 TMDB", self.tmdb_credits))
+        metadata.addStretch()
         self.organize_folders = QCheckBox()
         self.captions.append((self.organize_folders, "按 NFO 整理成品文件夹"))
-        metadata.addWidget(self.organize_folders)
-        metadata.addStretch()
-        options.addLayout(metadata)
         self.online_note = self.label("先在本机设置 TMDB_READ_TOKEN。仅按已有 TMDB ID 补全资料；缺少 ID 或凭据时沿用本地资料。")
-        options.addWidget(self.online_note)
+        self.online_note.setObjectName("queueSubtle")
         self.online_note.hide()
         self.online.toggled.connect(self.online_note.setVisible)
         self.cleanup_mode = Select()
@@ -272,13 +276,13 @@ class LibraryWindow(QDialog):
         self.light_mode.activated.connect(self.save_light_mode)
         self.login = QCheckBox()
         self.captions.append((self.login, "Windows 登录后续跑"))
-        switches = QHBoxLayout()
         self.live_action = QCheckBox()
         self.captions.append((self.live_action, "本批次启用压缩真人 SDR 优化"))
-        switches.addWidget(self.live_action)
-        switches.addWidget(self.login)
-        switches.addStretch()
-        options.addLayout(switches)
+        section("批次选项")
+        options.addLayout(metadata)
+        options.addWidget(self.online_note)
+        for checkbox in (self.organize_folders, self.live_action, self.login):
+            options.addWidget(checkbox)
         self.login.setEnabled(os.name == "nt")
         if os.name == "nt":
             try:
@@ -291,7 +295,6 @@ class LibraryWindow(QDialog):
             note = self.label(caption)
             note.setObjectName("queueSubtle")
             options.addWidget(note)
-        options.addWidget(self.scan_button, 0, Qt.AlignRight)
         options.addStretch()
 
         self.browser = QWidget()
@@ -322,6 +325,7 @@ class LibraryWindow(QDialog):
         listing.addLayout(filters)
         self.retry_button = self.button("重试所选", self.retry)
         self.cleanup_button = self.button("清理选中原片…", self.cleanup)
+        self.cleanup_button.setObjectName("queueRemove")
 
         self.table = QTableWidget(0, 4)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -330,7 +334,8 @@ class LibraryWindow(QDialog):
         self.table.setWordWrap(False)
         self.table.setShowGrid(False)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(35)
+        self.table.verticalHeader().setDefaultSectionSize(39)
+        self.table.setAlternatingRowColors(True)
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.table.horizontalHeader().setResizeContentsPrecision(64)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
@@ -364,6 +369,9 @@ class LibraryWindow(QDialog):
         space_row.addWidget(self.reserve_button)
         self.cache_button = self.button("清理缓存", self.open_cache_cleanup)
         space_row.addWidget(self.cache_button)
+        # Keep the scan action with its form even when the options scroll.
+        space_row.addSpacing(4)
+        space_row.addWidget(self.scan_button)
         layout.addLayout(space_row)
 
         self.scanned.connect(self.scan_finished)
@@ -382,33 +390,26 @@ class LibraryWindow(QDialog):
         parent = self.parentWidget()
         palette = parent.palette() if parent else self.palette()
         self.setPalette(palette)
-        bg = palette.color(QPalette.Window).name()
-        field = palette.color(QPalette.Button).name()
-        text = palette.color(QPalette.WindowText).name()
-        accent = palette.color(QPalette.Highlight).name()
-        selected = palette.color(QPalette.HighlightedText).name()
-        muted = palette.color(QPalette.PlaceholderText).name()
-        if parent and hasattr(parent, "queue_colors"):
-            bg, field, text, accent, selected, muted = parent.queue_colors
-        self.dark = QColor(bg).lightness() < 128
-        blue = accent
-        canvas, edge, success, warning, failure, highlight = (
-            ("#0f1724", "#324156", "#65dabb", "#ffca78", "#ff979e", "#29466a")
-            if self.dark else
-            ("#f3f6fb", "#d9e1ed", "#007963", "#935500", "#b62c48", "#dbeaff")
-        )
+        self.dark = getattr(parent, "dark", palette.color(QPalette.Window).lightness() < 128)
+        c = colors(self.dark)
+        bg, field, edge, canvas = c.surface, c.field, c.edge, c.canvas
+        text, muted, blue, highlight = c.text, c.secondary, c.accent, c.selected
+        success, warning, failure = c.positive, c.warning, c.error
+        selected = c.canvas if self.dark else "#ffffff"
         self.state_colors = {
             "running": blue, "pending": muted, "completed": success,
             "kept": muted, "review": warning, "failed": failure,
         }
         self.setStyleSheet(f"""
             QDialog#libraryQueue {{background: {canvas};}}
+            QCheckBox {{spacing: 8px; min-height: 22px;}}
+            QCheckBox::indicator {{width: 15px; height: 15px;}}
             QFrame#queuePanel {{background: {bg}; border: 1px solid {edge}; border-radius: 12px;}}
             QScrollArea, QScrollArea > QWidget > QWidget {{background: transparent;}}
             QLabel, QCheckBox, QPlainTextEdit {{color: {text}; background: transparent;}}
             QCheckBox::indicator:unchecked {{background: {field}; border: 1px solid {muted}; border-radius: 3px;}}
-            QLabel#queueTitle {{font-size: 21px; font-weight: 650;}}
-            QLabel#queueHeading {{font-size: 16px; font-weight: 600;}}
+            QLabel#queueTitle {{font-size: 23px; font-weight: 700;}}
+            QLabel#queueHeading {{font-size: 17px; font-weight: 650;}}
             QLabel#queuePercent {{font-family: 'Segoe UI'; font-size: 24px; font-weight: 650; color: {success};}}
             QLabel#queueSubtle {{font-size: 13px; color: {muted};}}
             QLabel#queueNotice, QLabel#queueStagePercent {{color: {blue}; font-weight: 600;}}
@@ -424,6 +425,7 @@ class LibraryWindow(QDialog):
             QPushButton:focus, QLineEdit:focus, QComboBox:focus {{border-color: {blue};}}
             QPushButton:checked, QPushButton:pressed {{background: {highlight};}}
             QPushButton#queueAttention {{color: {warning};}}
+            QPushButton#queueRemove:enabled {{color: {failure};}}
             QPushButton:disabled {{color: {muted}; border-color: {edge}; background: transparent;}}
             QPushButton#queueStart:enabled {{background: {blue}; border-color: {blue};
                                              color: {selected}; font-weight: 600;}}
@@ -431,12 +433,12 @@ class LibraryWindow(QDialog):
             QProgressBar {{background: {edge}; border: none; border-radius: 3px;}}
             QProgressBar::chunk {{background: {blue}; border-radius: 3px;}}
             QProgressBar#queueOverall::chunk {{background: {success};}}
-            QTableWidget {{background: {bg}; color: {text}; border: 1px solid {edge}; border-radius: 10px;
+            QTableWidget {{background: {bg}; alternate-background-color: {canvas}; color: {text}; border: 1px solid {edge}; border-radius: 10px;
                            selection-color: {text}; selection-background-color: {highlight};}}
             QTableWidget::item {{padding: 0 9px;}}
             QTableWidget::item:hover:!selected {{background: {field};}}
             QHeaderView {{background: {bg};}}
-            QHeaderView::section {{background: {bg}; color: {muted}; font-weight: 600;
+            QHeaderView::section {{background: {field}; color: {muted}; font-weight: 600;
                                    padding: 9px 10px; border: 0; border-bottom: 1px solid {edge};}}
             QScrollBar:vertical {{background: transparent; width: 10px;}}
             QScrollBar::handle:vertical {{background: {muted}; border-radius: 4px; min-height: 24px;}}
@@ -467,6 +469,7 @@ class LibraryWindow(QDialog):
         label = self.label(caption)
         label.setBuddy(edit)
         line = QHBoxLayout()
+        line.setSpacing(8)
         line.addWidget(edit, 1)
 
         def choose():
@@ -505,6 +508,17 @@ class LibraryWindow(QDialog):
         box.setInformativeText(self.online_note.text())
         box.exec()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "details"):
+            return
+        compact = event.size().height() < 580
+        self.layout().setSpacing(7 if compact else 12)
+        margins = (14, 9, 14, 9) if compact else (20, 15, 20, 14)
+        self.layout().setContentsMargins(*margins)
+        self.details.setFixedHeight(self.details.fontMetrics().lineSpacing() * (2 if compact else 3) + 12)
+        self.table.verticalHeader().setDefaultSectionSize(33 if compact else 39)
+
     def set_language(self, words):
         self.words = words
         self.setWindowTitle(words.text("片库队列"))
@@ -542,6 +556,7 @@ class LibraryWindow(QDialog):
         self.find.setEnabled(not editing)
         self.setup_button.setText(self.words.text("返回队列" if editing else "导入与设置"))
         self.setup.setVisible(editing)
+        self.scan_button.setVisible(editing)
         self.browser.setVisible(not editing)
         if editing:
             self.table.clearSelection()
@@ -579,6 +594,9 @@ class LibraryWindow(QDialog):
         src, dst = self.source.text().strip(), self.output.text().strip()
         if not src or not dst:
             self.set_notice("请填写片库目录和输出目录。")
+            field = self.source if not src else self.output
+            self.setup.ensureWidgetVisible(field)
+            field.setFocus()
             return
         kind = self.kind.currentData()
         online = self.online.isChecked()

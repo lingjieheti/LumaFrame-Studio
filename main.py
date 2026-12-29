@@ -149,6 +149,7 @@ class ElidedLabel(QLabel):
         super().__init__(text)
         self.elide = elide
         self.pinned_tail = ""
+        self.tone = None
         self.setObjectName(kind)
         self.setTextFormat(Qt.PlainText)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -167,7 +168,10 @@ class ElidedLabel(QLabel):
     def paintEvent(self, event):
         area = self.contentsRect()
         painter = QPainter(self)
-        painter.setPen(self.palette().color(QPalette.WindowText))
+        if self.tone:
+            painter.setPen(QColor(getattr(glass.colors(self.window().dark), self.tone)))
+        else:
+            painter.setPen(self.palette().color(QPalette.WindowText))
         caption = self.display_text(area.width())
         painter.drawText(area, self.alignment() | Qt.TextSingleLine, caption)
 
@@ -332,16 +336,16 @@ class Studio(QMainWindow):
         ][:20]
         self.root = Material()
         self.setCentralWidget(self.root)
-        outer = layout(QHBoxLayout, self.root, 14, 0)
+        outer = layout(QHBoxLayout, self.root, 10, 0)
         rail = Rail()
         self.rail = rail
-        rail.setFixedWidth(202)
+        rail.setFixedWidth(216)
         outer.addWidget(rail)
-        rb = layout(QVBoxLayout, rail, 12, 5)
-        rb.setContentsMargins(13, 22, 13, 16)
+        rb = layout(QVBoxLayout, rail, 12, 2)
+        rb.setContentsMargins(12, 15, 12, 12)
         brand = QWidget()
         bb = layout(QHBoxLayout, brand, 0, 8)
-        bb.setContentsMargins(6, 0, 0, 0)
+        bb.setContentsMargins(4, 0, 0, 0)
         logo = QLabel()
         logo.setFixedSize(36, 36)
         logo.setScaledContents(True)
@@ -355,7 +359,7 @@ class Studio(QMainWindow):
         bb.addWidget(brandtext)
         bb.addStretch()
         rb.addWidget(brand)
-        rb.addSpacing(21)
+        rb.addSpacing(13)
         self.nav = []
         self.rail_labels = []
         for i, (title, glyph) in enumerate(
@@ -369,24 +373,42 @@ class Studio(QMainWindow):
             rb.addWidget(b)
         self.library_button = GlassButton("片库队列", "library", "nav")
         self.library_button.clicked.connect(self.open_library)
-        self.rail_labels.append((self.library_button, "片库队列"))
+        self.rail_labels.insert(1, (self.library_button, "片库队列"))
         rb.insertWidget(3, self.library_button)
         self.library_window = None
+
+        def partition():
+            rb.addSpacing(5)
+            line = QFrame()
+            line.setFixedHeight(1)
+            line.setObjectName("rule")
+            rb.addWidget(line)
+            rb.addSpacing(5)
+
+        # Disk tools apply to both the queue and the individual film. Keep the
+        # output path free of unrelated actions even at the minimum width.
+        partition()
+        self.reserve_button = GlassButton("预留空间", "drive", "nav")
+        self.reserve_button.clicked.connect(self.edit_reserve)
+        self.cache_button = GlassButton("清理缓存", "cache", "nav")
+        self.cache_button.clicked.connect(self.open_cache_cleanup)
+        for button in (self.reserve_button, self.cache_button):
+            rb.addWidget(button)
+            self.rail_labels.append((button, button.text()))
         rb.addStretch()
         self.glance = QueueGlance(rail)
         self.glance.clicked.connect(self.open_library)
         rb.addWidget(self.glance)
-        rb.addSpacing(8)
-        divisor = QFrame()
-        divisor.setObjectName("rule")
-        divisor.setFixedHeight(1)
-        rb.addWidget(divisor)
-        rb.addSpacing(4)
+        partition()
         for txt, glyph, url in [("赞助作者", "heart", SPONSOR), ("GitHub", "link", REPO)]:
             b = GlassButton(txt, glyph, "nav")
             b.clicked.connect(lambda _, u=url: external(u))
             self.rail_labels.append((b, txt))
             rb.addWidget(b)
+        # The library is inserted between pages after construction. Keep Tab
+        # traversal in visual order, including when the sidebar has only icons.
+        for (previous, _), (current, _) in zip(self.rail_labels, self.rail_labels[1:]):
+            QWidget.setTabOrder(previous, current)
         for button, caption in self.rail_labels:
             button.setToolTip(caption)
             button.setAccessibleName(caption)
@@ -405,7 +427,7 @@ class Studio(QMainWindow):
         self.gpu_label.setMinimumWidth(1)
         gpu.addWidget(self.gpu_label)
         self.page_heading.insertWidget(2, hardware)
-        self.theme_button = GlassButton("", "moon")
+        self.theme_button = GlassButton("", "moon", "quiet")
         self.theme_button.setFixedSize(38, 39)
         self.theme_button.clicked.connect(lambda: self.dark_box.toggle())
         self.page_heading.insertWidget(3, self.theme_button)
@@ -413,6 +435,7 @@ class Studio(QMainWindow):
         box = self.workspace
         self.stage = Stage()
         self.stage.dropFile.connect(self.load)
+        self.stage.posterChanged.connect(self.fit_film_text)
         box.addWidget(self.stage, 1)
         sl = layout(QVBoxLayout, self.stage)
         sl.addStretch()
@@ -424,17 +447,17 @@ class Studio(QMainWindow):
         sl.addWidget(self.film_detail)
         sl.addSpacing(7)
         self.pick = GlassButton("选择影片", "add", "hero")
-        self.pick.setFixedWidth(126)
+        self.pick.setFixedSize(150, 46)
         self.pick.setToolTip("选择本地影片 (Ctrl+O)")
         self.pick.clicked.connect(self.choose)
         pick_line = layout(QHBoxLayout, None, 0, 10)
         pick_line.addWidget(self.pick)
         self.shortcut_label = label("Ctrl + O", "shortcut")
         pick_line.addWidget(self.shortcut_label, 0, Qt.AlignVCenter)
-        pick_line.addStretch()
         self.duration = label("", "timecode")
         self.duration.hide()
         pick_line.addWidget(self.duration, 0, Qt.AlignVCenter)
+        pick_line.addStretch()
         sl.addLayout(pick_line)
         sl.addStretch()
         self.size_preview(False)
@@ -442,14 +465,14 @@ class Studio(QMainWindow):
         card = glass.Card()
         card.setObjectName("card")
         box.addWidget(card)
-        cg = layout(QVBoxLayout, card, 19, 12)
+        cg = layout(QVBoxLayout, card, 19, 13)
         section = layout(QHBoxLayout, None, 0, 6)
-        section.addWidget(Glyph("design", 19))
         section.addWidget(label("导出设置", "section"))
         section.addStretch()
         self.format_note = ElidedLabel("MKV", "formatNote")
         self.format_note.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-        self.format_note.setMinimumWidth(50)
+        self.format_note.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.format_note.setMinimumWidth(46)
         section.addWidget(self.format_note)
         cg.addLayout(section)
         self.events.gpu.connect(self.gpu_name)
@@ -458,7 +481,8 @@ class Studio(QMainWindow):
         self.targets.setAccessibleName("输出格式")
         self.targets.setMinimumWidth(0)
         self.targets.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.setting_fields = layout(QGridLayout, None, 0, 14)
+        self.setting_fields = layout(QGridLayout, None, 0, 12)
+        self.setting_fields.setHorizontalSpacing(24)
         self.format_field = QWidget()
         field = layout(QVBoxLayout, self.format_field, 0, 6)
         cap = label("输出格式", "field")
@@ -495,17 +519,9 @@ class Studio(QMainWindow):
         self.path.setPlaceholderText("选择影片后自动生成")
         pb.addWidget(self.path, 1)
         self.browse = GlassButton("更改", "folder")
-        self.browse.setFixedSize(108, 42)
+        self.browse.setFixedSize(100, 42)
         self.browse.clicked.connect(self.set_destination)
         pb.addWidget(self.browse)
-        self.reserve_button = GlassButton("预留空间")
-        self.reserve_button.setFixedSize(126, 42)
-        self.reserve_button.clicked.connect(self.edit_reserve)
-        pb.addWidget(self.reserve_button)
-        self.cache_button = GlassButton("清理缓存")
-        self.cache_button.setFixedSize(126, 42)
-        self.cache_button.clicked.connect(self.open_cache_cleanup)
-        pb.addWidget(self.cache_button)
         out.addLayout(pb)
         cg.addLayout(out)
         self.hint = label("", "muted")
@@ -516,7 +532,7 @@ class Studio(QMainWindow):
         self.export_dock = glass.ExportDock()
         self.export_dock.setObjectName("exportDock")
         dock_layout = layout(QVBoxLayout, self.export_dock, 0, 9)
-        dock_layout.setContentsMargins(18, 11, 18, 11)
+        dock_layout.setContentsMargins(20, 10, 13, 12)
         self.page_host.addWidget(self.export_dock)
         self.status = ElidedLabel("选择影片后即可导出", "status", Qt.ElideRight)
         self.status.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -571,7 +587,7 @@ class Studio(QMainWindow):
         self.previewbtn.setToolTip("从影片中段的关键帧附近截取约 5 秒，导出一份仅含画面的 4K 试片。")
         self.previewbtn.clicked.connect(lambda: self.start(sample=True))
         self.renderbtn = GlassButton("导出 4K 文件", "go", "primary")
-        self.renderbtn.setFixedWidth(163)
+        self.renderbtn.setFixedSize(160, 45)
         self.renderbtn.clicked.connect(lambda: self.start())
         # These actions are mutually exclusive. Share a cell to avoid empty column gaps.
         for button in (self.openbtn, self.detailbtn, self.stopbtn):
@@ -581,6 +597,7 @@ class Studio(QMainWindow):
         dock_layout.addWidget(foot)
         h = self.page("导出记录")
         self.history_search = QLineEdit()
+        self.history_search.setObjectName("search")
         self.history_search.setPlaceholderText("搜索片名、路径或日期")
         self.history_search.setAccessibleName("搜索导出记录")
         self.history_search.setClearButtonEnabled(True)
@@ -596,7 +613,7 @@ class Studio(QMainWindow):
         self.history_find.activated.connect(self.history_search.setFocus)
         self.history_find.activated.connect(self.history_search.selectAll)
         self.history_host = QWidget()
-        self.history_list = layout(QVBoxLayout, self.history_host, 0, 9)
+        self.history_list = layout(QVBoxLayout, self.history_host, 0, 0)
         h.addWidget(self.history_host)
         h.addStretch()
         pref = self.page("外观与指南")
@@ -611,10 +628,13 @@ class Studio(QMainWindow):
         self.languages.setCurrentIndex(self.languages.findData(self.language_choice))
         language_row.addWidget(language_label)
         language_row.addWidget(self.languages, 1)
-        pref.addLayout(language_row)
         surface = glass.Card()
         surface.setObjectName("card")
-        swatch_row = layout(QHBoxLayout, surface, 21, 24)
+        pref.addWidget(surface)
+        settings = layout(QVBoxLayout, surface, 21, 15)
+        settings.addLayout(language_row)
+        swatch_row = layout(QHBoxLayout, None, 0, 24)
+        settings.addLayout(swatch_row)
         plo = layout(QVBoxLayout, None, 0, 9)
         swatch_row.addLayout(plo, 1)
         self.material_sample = MaterialSample()
@@ -633,7 +653,6 @@ class Studio(QMainWindow):
         self.solid_box.setChecked(self.solid)
         self.solid_box.toggled.connect(self.appearance)
         plo.addWidget(self.solid_box)
-        pref.addWidget(surface)
         density_row = QWidget()
         dr = layout(QHBoxLayout, density_row, 0, 12)
         dr.addWidget(label("玻璃浓度", "field"))
@@ -782,7 +801,7 @@ class Studio(QMainWindow):
     def page(self, title):
         page = QWidget()
         self.page_host = layout(QVBoxLayout, page, 0, 13)
-        self.page_host.setContentsMargins(24, 6, 10, 7)
+        self.page_host.setContentsMargins(20, 6, 14, 3)
         self.page_heading = layout(QHBoxLayout, None, 0, 10)
         self.page_heading.addWidget(label(title, "title"))
         self.page_heading.addStretch()
@@ -867,7 +886,7 @@ class Studio(QMainWindow):
 
     def resize_rail(self):
         compact = self.width() < 920
-        self.rail.setFixedWidth(68 if compact else 202)
+        self.rail.setFixedWidth(68 if compact else 216)
         self.update_glance()
         self.brandtext.setVisible(not compact)
         for button, caption in self.rail_labels:
@@ -897,7 +916,7 @@ class Studio(QMainWindow):
         else:
             self.stage.setMinimumHeight(148 if compact else 211)
             self.stage.setMaximumHeight(166 if compact else 310)
-        margins = (21, 8, 21, 8) if compact else (29, 20, 27, 21)
+        margins = (21, 6, 21, 6) if compact else (36, 20, 32, 21)
         self.stage.layout().setContentsMargins(*margins)
         self.stage.layout().setSpacing(3 if compact else 7)
         # Removing the inline rule can leave Qt's last compact font in place after restore.
@@ -907,8 +926,13 @@ class Studio(QMainWindow):
 
     def fit_film_text(self):
         width = self.stage.width()
-        self.film.setMaximumWidth(max(230, int(width * .57)))
-        self.film_detail.setMaximumWidth(max(235, int(width * (.68 if self.info else .53))))
+        if self.stage.framed():
+            limit = int(width * .49) - 56
+            self.film.setMaximumWidth(limit)
+            self.film_detail.setMaximumWidth(limit)
+        else:
+            self.film.setMaximumWidth(max(230, int(width * .57)))
+            self.film_detail.setMaximumWidth(max(235, int(width * (.73 if self.info else .44))))
 
     def eventFilter(self, obj, event):
         if obj is getattr(self, "workspace_viewport", None) and event.type() == QEvent.Resize:
@@ -945,8 +969,7 @@ class Studio(QMainWindow):
         self.settings.setValue("glassDensity", n)
         self.caption(self.density_value, f"{n}%")
         self.material_sample.update()
-        for w in (self.findChildren(Rail) + self.findChildren(GlassButton)
-                  + self.findChildren(glass.ExportDock) + self.findChildren(glass.Card)):
+        for w in self.findChildren(Rail) + self.findChildren(glass.ExportDock):
             w.update()
 
     def apply_style(self):
@@ -954,21 +977,13 @@ class Studio(QMainWindow):
             self.rail.stop_motion()
             for button in self.findChildren(GlassButton):
                 button.stop_motion()
-        fg, mut, card, edge, inp, accent = (
-            ("#f4f7ff", "#b8c7e1", "#161f2e", "#394867", "#101827", "#95ccff")
-            if self.dark
-            else ("#152344", "#415372", "#ffffff", "#c3cee4", "#f3f6fa", "#174fbf")
-        )
-        self.queue_colors = (card, inp, fg, accent, "#0e192a" if self.dark else "#ffffff", mut)
+        palette_colors = glass.colors(self.dark)
+        fg, mut, accent = palette_colors.text, palette_colors.secondary, palette_colors.accent
+        card, edge, inp = palette_colors.surface, palette_colors.edge, palette_colors.field
         self.theme_button.icon_name = "sun" if self.dark else "moon"
         theme = self.words.text("切换到浅色" if self.dark else "切换到深色")
         self.theme_button.setToolTip(theme)
         self.theme_button.setAccessibleName(theme)
-        field_bg, surface, border = inp, card, edge
-        if not glass.opaque(self):
-            field_bg = "rgba(8, 14, 34, 130)" if self.dark else "rgba(255, 255, 255, 153)"
-            surface = "rgba(20, 29, 53, 177)" if self.dark else "rgba(255, 255, 255, 159)"
-            border = "rgba(212, 229, 255, 55)" if self.dark else "rgba(255, 255, 255, 224)"
         palette = self.palette()
         for role, c in [
             (QPalette.Window, card),
@@ -988,37 +1003,36 @@ class Studio(QMainWindow):
         self.setStyleSheet(f"""
         QWidget {{font-family:{fonts};font-size:14px;color:{fg};}}
         QScrollArea,QScrollArea>QWidget>QWidget,#sheet, QLabel {{background:transparent;}}
-        QLabel#title {{font-size:25px;font-weight:700;}}
+        QLabel#title {{font-size:24px;font-weight:700;}}
         QLabel#section {{font-size:18px;font-weight:650;}}
         QLabel#brand {{font-family:'Segoe UI';font-size:18px;font-weight:700;}}
-        QLabel#brandSmall {{font-family:'Segoe UI';font-size:10px;font-weight:600;letter-spacing:1.5px;color:{mut};}}
+        QLabel#brandSmall {{font-family:'Segoe UI';font-size:11px;font-weight:500;letter-spacing:1.1px;color:{mut};}}
         QLabel#heroTitle {{color:#ffffff;font-size:33px;font-weight:700;}}
-        QLabel#heroDetail {{font-size:14px;color:#f0f3ff;}}
-        QLabel#shortcut {{font:600 12px 'Segoe UI';color:#eef5ff;}}
-        QLabel#timecode {{font:600 13px 'Consolas';color:white;padding:4px 7px;
-                           background:rgba(9,15,28,202);border-radius:11px;}}
-        QFrame#hardware {{background:{surface};border:1px solid {border};border-radius:18px;}}
-        QLabel#formatNote {{background:{field_bg};color:{mut};padding:4px 10px;border-radius:11px;
-                            font:600 12px 'Segoe UI';}}
-        QPushButton#queueGlance {{background:{surface};border:1px solid {border};border-radius:17px;}}
+        QLabel#heroDetail {{font-size:15px;color:#eef2ff;}}
+        QLabel#shortcut {{font:500 13px 'Segoe UI';color:#eef5ff;}}
+        QLabel#timecode {{font:600 14px 'Consolas';color:#f2f6ff;padding:4px 7px;}}
+        QFrame#hardware {{background:transparent;border:none;}}
+        QLabel#formatNote {{color:{mut};font:600 13px 'Segoe UI';}}
+        QPushButton#queueGlance {{background:{card};border:1px solid {edge};border-radius:12px;}}
         QPushButton#queueGlance:hover,QPushButton#queueGlance:focus {{border-color:{accent};}}
         #queueGlance QLabel {{font-size:12px;font-weight:500;color:{mut};}}
         #queueGlance QLabel#glanceRatio {{font:600 22px 'Segoe UI';color:{fg};}}
         #queueGlance QLabel#attention {{color:{'#ffc083' if self.dark else '#a24700'};}}
         #queueGlance QProgressBar::chunk {{background:{'#4cd6b3' if self.dark else '#088472'};border-radius:2px;}}
-        QLabel#muted,QLabel#device {{font-size:12px;color:{mut};}}
+        QLabel#muted,QLabel#device {{font-size:13px;color:{mut};}}
         QLabel#field {{font-size:13px;font-weight:600;color:{mut};}}
-        QLabel#guideTitle {{font-size:15px;font-weight:650;}}
+        QLabel#guideTitle {{font-size:15px;font-weight:600;}}
         QLabel#status {{font-size:13px;font-weight:500;}}
-        QLabel#dockCaption {{font-size:12px;font-weight:500;color:{'#e1ebff' if self.dark else '#293959'};}}
-        QLabel#dockPercent {{font-size:29px;font-weight:700;color:{'#b5e2ff' if self.dark else '#0f3b9c'};}}
+        QLabel#dockCaption {{font-size:12px;font-weight:500;color:{mut};}}
+        QLabel#dockPercent {{font-size:29px;font-weight:700;color:{accent};}}
         QLabel#dockEta {{font-size:25px;font-weight:650;color:{fg};}}
         QLabel#progressMetric {{font-size:16px;font-weight:600;color:{fg};}}
-        QFrame#card {{background:{surface};border:1px solid {border};border-radius:22px;}}
-        QFrame#rule {{background:{edge};border:0;}}
-        QLineEdit,QComboBox {{background:{field_bg};padding:7px 12px;border-radius:13px;border:1px solid {edge};min-height:20px;}}
+        QFrame#historyRow {{background:transparent;border:none;border-bottom:1px solid {edge};}}
+        QFrame#rule {{background:{'#424859' if self.dark else '#ccd3e1'};border:0;}}
+        QLineEdit,QComboBox {{background:{inp};padding:7px 12px;border-radius:9px;border:1px solid {edge};min-height:20px;}}
         QComboBox {{padding-right:28px;}}
         QComboBox:disabled {{color:{mut};}}
+        QLineEdit#search {{background:{card};}}
         QComboBox:enabled:hover,QLineEdit:hover {{border-color:{mut};}}
         QComboBox:focus,QLineEdit:focus {{border:2px solid {accent};padding:6px 11px;}}
         QComboBox:focus {{padding-right:27px;}}
@@ -1026,7 +1040,7 @@ class Studio(QMainWindow):
         QComboBox::down-arrow {{width:0;height:0;}}
         QComboBox QAbstractItemView {{background:{card};color:{fg};selection-background-color:#235cc7;selection-color:white;padding:5px;border:1px solid {edge};}}
         QProgressBar {{background:{edge};border:none;border-radius:3px;}}
-        QProgressBar::chunk {{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {'#64d8ff' if self.dark else '#1175db'},stop:0.56 {'#83aeff' if self.dark else '#2c57dc'},stop:1 {'#bea2ff' if self.dark else '#7244d5'});border-radius:3px;}}
+        QProgressBar::chunk {{background:{accent};border-radius:3px;}}
         QSlider::groove:horizontal {{background:{edge};height:4px;border-radius:2px;}}
         QSlider::sub-page:horizontal {{background:{accent};border-radius:2px;}}
         QSlider::handle:horizontal {{background:{card};border:1px solid {mut};width:16px;margin:-7px 0;border-radius:8px;}}
@@ -1078,12 +1092,14 @@ class Studio(QMainWindow):
         self.set_controls(False)
         self.stage.set_poster(QPixmap())
         self.duration.hide()
+        self.shortcut_label.show()
         self.show_result_row()
         self.bar.hide()
         self.progress_metrics.hide()
         self.path.clear()
         self.path.setToolTip("")
         self.refill_targets()
+        self.workspace_viewport.parentWidget().verticalScrollBar().setValue(0)
         self.caption(self.film, lambda: Path(path).name)
         self.film.setToolTip(Path(path).name)
         self.caption(self.film_detail, "正在读取视频轨道…")
@@ -1140,9 +1156,10 @@ class Studio(QMainWindow):
         fps = float(Fraction(info["fps"] or 0))
         duration = info.get("duration")
         self.duration.setVisible(bool(duration and duration > 0))
+        self.shortcut_label.setVisible(not duration or duration <= 0)
         if duration and duration > 0:
             self.duration.setText(clock_text(duration))
-        self.caption(self.film_detail, lambda: f"{info['width']} × {info['height']}   ·   {fps:.3f} fps   ·   "
+        self.caption(self.film_detail, lambda: f"{info['width']} × {info['height']}   ·   {fps:.3f} fps\n"
                      + self.words.message(info["profile"] or "未识别格式"))
         self.set_controls(info["supported"])
         self.refill_targets()
@@ -1358,6 +1375,7 @@ class Studio(QMainWindow):
     def show_result_row(self, path="", failed=False):
         # Only the result needs a full line. Keep the working controls compact on laptops.
         self.status.pinned_tail = ""
+        self.status.tone = "positive" if path else "error" if failed else None
         self.footer.removeWidget(self.status)
         if path or failed:
             self.footer.addWidget(self.status, 0, 0, 1, -1)
@@ -1459,12 +1477,18 @@ class Studio(QMainWindow):
             v.addWidget(Glyph("history", 32), 0, Qt.AlignHCenter)
             v.addWidget(label(self.words.text("暂无导出记录"), "section"), 0, Qt.AlignHCenter)
             v.addWidget(label(self.words.text("完成导出后，可在这里打开成片目录。"), "muted"), 0, Qt.AlignHCenter)
+            action = GlassButton(self.words.text("影片工作台"), "go", "primary")
+            action.setFixedWidth(170)
+            action.clicked.connect(lambda: self.show_page(0))
+            v.addWidget(action, 0, Qt.AlignHCenter)
             self.history_list.addWidget(frame)
             return
         for r in self.history:
             frame = QFrame()
-            frame.setObjectName("card")
-            h = layout(QHBoxLayout, frame, 18, 12)
+            frame.setObjectName("historyRow")
+            h = layout(QHBoxLayout, frame, 0, 12)
+            h.setContentsMargins(8, 13, 6, 13)
+            h.addWidget(Glyph("movie", 23))
             desc = QWidget()
             v = layout(QVBoxLayout, desc, 0, 4)
             name = ElidedLabel(Path(r["path"]).name, "guideTitle")
@@ -1476,11 +1500,11 @@ class Studio(QMainWindow):
             caption.setToolTip(meta)
             v.addWidget(caption)
             h.addWidget(desc, 1)
-            copy = GlassButton("", "copy")
+            copy = GlassButton("", "copy", "quiet")
             copy.setFixedWidth(41)
             copy.setToolTip(self.words.text("复制成片路径"))
             copy.setAccessibleName(copy.toolTip())
-            copy.clicked.connect(lambda _, p=r["path"]: QApplication.clipboard().setText(p))
+            copy.clicked.connect(lambda _, p=r["path"], button=copy: self.copy_path(button, p))
             h.addWidget(copy)
             b = GlassButton(self.words.text("目录"), "folder")
             b.setFixedWidth(108)
@@ -1489,6 +1513,19 @@ class Studio(QMainWindow):
             self.history_list.addWidget(frame)
             self.history_rows.append((frame, f"{r['path']} {meta}".casefold()))
         self.filter_history()
+
+    def copy_path(self, button, path):
+        QApplication.clipboard().setText(path)
+        button.icon_name = "check"
+        button.setAccessibleName(self.words.text("已复制路径"))
+        button.update()
+
+        def restore():
+            button.icon_name = "copy"
+            button.setAccessibleName(button.toolTip())
+            button.update()
+
+        QTimer.singleShot(1400, button, restore)
 
     def open_output(self):
         shell_path(Path(self.last_output).parent)

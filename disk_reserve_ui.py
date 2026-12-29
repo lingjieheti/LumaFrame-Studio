@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 )
 
 import disk_reserve
-from glass import Select
+from glass import Select, colors
 
 
 def _drives():
@@ -22,16 +22,15 @@ class ReserveDialog(QDialog):
         tr = self.tr_text = parent.words.text
         self.setWindowTitle(tr("预留空间"))
         self.dark = parent.dark
-        bg, field, text, subtle, edge, accent, ink, warning = (
-            ("#161f2e", "#101827", "#f1f5fc", "#a4b5ce", "#36485f", "#86bcff", "#101827", "#ffca78")
-            if self.dark else
-            ("#ffffff", "#f4f7fb", "#172844", "#516481", "#ced9e8", "#235cc7", "#ffffff", "#9b4500")
-        )
+        c = colors(self.dark)
+        bg, field, text, subtle, edge = c.surface, c.field, c.text, c.secondary, c.edge
+        accent, ink, warning = c.accent, c.canvas if self.dark else "#ffffff", c.warning
         self.setStyleSheet(f"""
             QDialog {{background:{bg};}}
             QLabel {{color:{text};background:transparent;}}
             QLabel#note {{color:{subtle};font-size:13px;}}
-            QLabel#capacity {{font-size:20px;font-weight:600;}}
+            QLabel#capacity {{font-size:23px;font-weight:650;}}
+            QLabel#remaining {{color:{c.positive};font-weight:600;}}
             QLabel#error {{color:{warning};}}
             QPushButton, QComboBox, QSpinBox {{color:{text};background:{field};border:1px solid {edge};
                 padding:7px 12px;min-height:20px;border-radius:8px;}}
@@ -52,6 +51,7 @@ class ReserveDialog(QDialog):
         self.capacity.setObjectName("capacity")
         box.addWidget(self.capacity)
         self.remaining = QLabel()
+        self.remaining.setObjectName("remaining")
         self.remaining.setWordWrap(True)
         box.addWidget(self.remaining)
         fields = QGridLayout()
@@ -117,7 +117,7 @@ class ReserveDialog(QDialog):
         self.load_drive()
         self.drive.currentIndexChanged.connect(self.load_drive)
         self.amount.valueChanged.connect(self.show_budget)
-        self.setMinimumWidth(424)
+        self.setMinimumWidth(448)
         self.amount.setFocus()
         self.amount.selectAll()
 
@@ -175,6 +175,7 @@ class ReserveDialog(QDialog):
             self.remaining.clear()
             return
         usable = self.free / 2**30 - self.amount.value()
+        self.remaining.setStyleSheet("" if usable >= 0 else f"color:{colors(self.dark).warning};")
         self.remaining.setText(self.tr_text("扣除预留后可用 {size} GiB", size=f"{usable:,.1f}") if usable >= 0
                                else self.tr_text("当前可用空间不足以满足预留值。"))
 

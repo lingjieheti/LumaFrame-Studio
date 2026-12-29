@@ -48,10 +48,10 @@ class CaptionButton(QPushButton):
                 tone = QColor("#b42a43" if self.isDown() else "#df3543")
             else:
                 tone = QColor(110, 156, 255, 119 if self.isDown() else 64)
-            painter.fillPath(glass.rounded(area, 14), tone)
+            painter.fillPath(glass.rounded(area, 7), tone)
         if self.hasFocus() and self.keyboard_focus:
             painter.setPen(QPen(QColor("#b5daff" if win.dark else "#2647bb"), 1.8))
-            painter.drawRoundedRect(area, 14, 14)
+            painter.drawRoundedRect(area, 7, 7)
         ink = "#ffffff" if red else ("#e8f2ff" if win.dark else "#1b3053")
         painter.setPen(QPen(QColor(ink), 1.45, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         painter.translate(area.center() + QPointF(0, int(self.isDown())))
@@ -101,20 +101,9 @@ class CaptionBar(QWidget):
             button.update()
 
     def paintEvent(self, event):
-        win = self.window()
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(.5, 1.5, -.5, -1.5)
-        path = glass.rounded(r, 18)
-        if glass.opaque(win):
-            p.fillPath(path, QColor("#233246" if win.dark else "#eaf1f9"))
-            p.setPen(QPen(QColor("#637293" if win.dark else "#9cabca"), 1))
-            p.drawPath(path)
-        else:
-            glass.lift(p, path, win.dark, .55)
-            stops = [(0, "#a3344c74"), (1, "#804a4176")] if win.dark else [(0, "#d4ffffff"), (1, "#9edbe4ff")]
-            p.fillPath(path, glass.gradient(r, stops))
-            glass.lens_edge(p, r, 18, win.dark)
+        p.setPen(QColor(glass.colors(self.window().dark).edge))
+        p.drawLine(0, 8, 0, self.height() - 8)
 
 
 class MonitorInfo(ctypes.Structure):

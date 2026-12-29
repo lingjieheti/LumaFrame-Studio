@@ -62,6 +62,7 @@ GUI_MESSAGES = {
     "未能保存预留设置，请重试。": ("Could not save the disk reserve. Try again.", "空き容量の設定を保存できませんでした。もう一度お試しください。"),
     "保存设置": ("Save", "保存"),
     "放弃更改": ("Cancel", "キャンセル"),
+    "批次选项": ("Batch options", "一括処理のオプション"),
     "片库队列": ("Library queue", "ライブラリキュー"),
     "导入与设置": ("Import and settings", "取り込みと設定"),
     "返回队列": ("Back to queue", "キューに戻る"),
@@ -202,6 +203,7 @@ GUI_MESSAGES = {
     # Navigation and import
     "搜索片名、路径或日期": ("Search by title, path or date", "作品名、パス、日付で検索"),
     "搜索导出记录": ("Search export history", "書き出し履歴を検索"),
+    "已复制路径": ("Path copied", "パスをコピーしました"),
     "复制成片路径": ("Copy output path", "出力先のパスをコピー"),
     "没有匹配的导出记录": ("No matching exports", "一致する履歴はありません"),
     "片库进度": ("Library progress", "ライブラリの進捗"),
